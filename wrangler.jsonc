@@ -1,0 +1,24 @@
+{
+  // The agent hub: a work tracker for AI agents (items, claims with leases, locks, messages, events).
+  // LOCAL + DEV ONLY — no production env on purpose (the deploy guards refuse one).
+  // Every request needs the secret AGENT_HUB_TOKEN (Bearer, or Basic with the token as password).
+  // tools/side-deploy.sh agent sets it once when missing (from AGENT_HUB_TOKEN, else BRIEFING_PASSWORD),
+  // never replaces it. Locally: web/agent/.dev.vars with AGENT_HUB_TOKEN=<anything> (git-ignored).
+  // Deploy (from web/agent/): npx wrangler deploy -c wrangler.jsonc --env dev
+  // State: one SQLite Durable Object per space (src/do.ts); nothing else to create.
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "englishbright-agent",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-10-08",
+  "workers_dev": false,
+  "observability": { "enabled": true },
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "AgentHub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AgentHub"] }],
+  "env": {
+    "dev": {
+      "name": "englishbright-agent-dev",
+      "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "AgentHub" }] },
+      "routes": [{ "pattern": "agent.blacksnake.my.id", "custom_domain": true }]
+    }
+  }
+}

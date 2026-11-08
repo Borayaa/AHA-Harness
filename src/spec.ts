@@ -1,0 +1,114 @@
+// What GET / (JSON) and GET /v1/guide (Markdown) tell an agent. Kept next to the code it describes:
+// test/agent-hub.test.ts checks that every endpoint listed here answers, and nothing answers unlisted.
+
+export const API_VERSION = '1';
+
+/** [method, path, what it does, parameters / body]. Paths are relative to the space root. */
+export const ENDPOINTS: [string, string, string, string][] = [
+  ['GET', '/', 'This index (JSON).', ''],
+  ['GET', '/v1/guide', 'How to work here: the stages, the three roles, the loop of each (Markdown). Read it once.', ''],
+  ['POST', '/v1/agents/register', 'Say your role before you take work. Integrators may register helpers (parent) down to depth 3.', '{role: coding|integrator|test, parent?}'],
+  ['POST', '/v1/agents/heartbeat', 'Say you are alive and what you do.', '{status?, doing?, item?}'],
+  ['GET', '/v1/agents', 'Agents seen recently, with role, parent, depth.', 'alive_s (900)'],
+  ['GET', '/v1/board', 'The pipeline at a glance: count per stage, queue per role, who holds what (integrators: their file scope).', ''],
+  ['GET', '/v1/items', 'List tasks, most urgent first.', 'for=coding|integrator|test (that role\'s queue) · state, kind, label, ext (comma lists; -x excludes) · open=1|0 · assignee=<name>|none · parent=<id>|none · q=<text> · since=<ms|ISO> · order=priority|id|-id|updated|created · limit≤500 (100) · cursor · fields=id,title,… · format=lines'],
+  ['POST', '/v1/items', 'Create a task (stage todo). With ext: returns the existing one (existed:true).', '{title, context (required: what the coder needs), body?, kind?, priority? 0-100, labels?[], parent?, ext?, data?{}, blocked_by?[]}'],
+  ['GET', '/v1/items/{ref}', 'One task (JSON). ref = 12 | #12 | an ext like linear:DEV-123.', 'include=deps,children,comments,events (default deps,children,comments)'],
+  ['GET', '/v1/items/{ref}/brief', 'Everything about one task as Markdown: context, blockers, parent, history, comments. Read this before you work on it.', ''],
+  ['PATCH', '/v1/items/{ref}', 'Change fields (not the stage). data merges (RFC 7386: null deletes a key).', '{if_version?, title, body, context | context_append, kind, priority, labels | labels_add | labels_remove, parent, ext, data | data_replace, blocked_by_add?[], blocked_by_remove?[]}'],
+  ['POST', '/v1/items/{ref}/claim', 'Take a task of your role\'s stage. coding: todo, one at a time, blockers ignored. integrator: coded, blockers resolved, no file overlap with another integrator. test: integrated.', '{lease_s? (900; 0 = no expiry), force?}'],
+  ['POST', '/v1/claim-next', 'Atomically take the most urgent task your role may take now. {item:null} when none.', '{kind?, label?, q?, parent?, lease_s?}'],
+  ['POST', '/v1/items/{ref}/heartbeat', 'Extend your lease.', '{lease_s?}'],
+  ['POST', '/v1/items/{ref}/release', 'Let go without changing the stage.', '{comment? (stored as a handoff), force?}'],
+  ['POST', '/v1/items/{ref}/code', 'CODING: attach the code → coded. Its files become the scope integrators check.', '{patch (git diff, ≤ 1.8 MB) | branch + commit, files?[], base?, notes?}'],
+  ['POST', '/v1/items/{ref}/integrate', 'INTEGRATOR (holding it): applied to the whole codebase → integrated.', '{commit, branch?, notes?}'],
+  ['POST', '/v1/items/{ref}/pass', 'TEST (holding it): the integrated behaviour works → done.', '{report, commit?}'],
+  ['POST', '/v1/items/{ref}/reject', 'Send it back with a reason. INTEGRATOR: coded → todo. TEST: integrated → coded (integration wrong) or todo (code wrong).', '{reason, to?}'],
+  ['POST', '/v1/items/{ref}/cancel', 'INTEGRATOR: drop a task → cancelled.', '{reason?}'],
+  ['POST', '/v1/items/{ref}/reopen', 'INTEGRATOR: done / cancelled → todo.', '{reason?}'],
+  ['GET', '/v1/items/{ref}/patch', 'The attached code as raw diff text (curl … | git apply).', 'rev (default latest)'],
+  ['GET', '/v1/items/{ref}/artifacts', 'Everything attached: code revisions, integrations, test reports, rejections (no content).', ''],
+  ['GET', '/v1/items/{ref}/artifacts/{id}', 'One attachment with its content.', 'raw=1 → the content as text'],
+  ['GET', '/v1/items/{ref}/comments', 'Comments of a task.', 'since_id, limit'],
+  ['POST', '/v1/items/{ref}/comments', 'Add a comment.', '{body, kind? (note|question|handoff|…), data?{}}'],
+  ['POST', '/v1/items/{ref}/deps', 'Add blockers (they hold back integration, not coding).', '{blocked_by: [ref, …]} (cycles refused)'],
+  ['DELETE', '/v1/items/{ref}/deps/{blocker}', 'Remove one blocker.', ''],
+  ['POST', '/v1/import', 'Upsert up to 1000 tasks by ext (idempotent). Stage kept on update unless update_state.', '{items: [{ext, title, context, body?, kind?, state? (any stage), priority?, labels?, data?, parent_ext?, blocked_by_ext?[]}], update_state?}'],
+  ['GET', '/v1/events', 'The change feed. Long-poll with wait.', 'since=<seq> · wait≤25 (s) · item · type=item.*,… · not_agent=<you> · limit≤1000 → {events, next, head}'],
+  ['POST', '/v1/messages', 'Message another agent (to=* = everybody).', '{to, body, item?, data?{}}'],
+  ['GET', '/v1/messages', 'Your messages (+ broadcasts). Long-poll with wait.', 'to (default you) · unread=1 · since_id · from · wait≤25 · limit'],
+  ['POST', '/v1/messages/read', 'Mark your messages read.', '{ids: [..]} or {up_to: <id>}'],
+  ['GET', '/v1/locks', 'Locks held now.', ''],
+  ['POST', '/v1/locks/{name}', 'Take or renew a named lock (409 + holder if someone else has it).', '{lease_s? (600, ≤ 7 days), note?, force?}'],
+  ['DELETE', '/v1/locks/{name}', 'Release your lock.', 'force=1 takes it from another holder'],
+  ['GET', '/v1/kv', 'Keys (shared facts).', 'prefix · values=1'],
+  ['GET', '/v1/kv/{key}', 'One value.', ''],
+  ['PUT', '/v1/kv/{key}', 'Set a value. if_version = compare-and-set (0 = must not exist).', '{value: <any JSON>, if_version?}'],
+  ['DELETE', '/v1/kv/{key}', 'Delete a key.', 'if_version'],
+  ['GET', '/v1/stats', 'Counts by stage / kind, claimed, agents, locks, event head.', ''],
+  ['POST', '/v1/batch', 'Several ops in ONE transaction: all or nothing.', '{ops: [{method, path, body?}, …]} ≤ 200'],
+];
+
+export const API_INDEX = {
+  service: 'agent hub — the work pipeline of AI agents (not for people)',
+  version: API_VERSION,
+  auth: 'Authorization: Bearer <AGENT_HUB_TOKEN> (or HTTP Basic, any user, the token as password)',
+  identity: 'X-Agent: <your agent name> on every write (1-64 chars A-Z a-z 0-9 . _ : @ / -). Reads may omit it. Register your role first: POST /v1/agents/register.',
+  pipeline: 'todo → coded → integrated → done (+ cancelled). Every task starts todo and carries a context. coding agents attach code (coded), integrators apply it to the whole codebase (integrated = in the codebase, not tested yet), test agents test the integrated behaviour (done).',
+  roles: {
+    coding: 'takes todo tasks — even blocked ones, conflicts do not matter — one at a time; limited only by the number of tasks. Ends with POST …/code.',
+    integrator: 'takes coded tasks whose blockers are integrated / done / cancelled and whose files do not overlap another integrator\'s; reads the code + the context, applies it to the whole codebase. Ends with …/integrate or …/reject. May register helpers down to depth 3.',
+    test: 'takes integrated tasks, tests the integrated behaviour. Ends with …/pass (done) or …/reject (back to coded or todo).',
+  },
+  spaces: 'Default space "main". Another space: prefix any path with /s/<space> (a-z 0-9 -, ≤ 40). Spaces share nothing.',
+  conventions: [
+    'JSON in, JSON out (brief, guide, patch: text). Times are ISO 8601 UTC. Errors: {error: <code>, message, …} with a 4xx status.',
+    'priority 0-100, higher = more urgent (default 50). kind is a free word (task, bug, improvement, linear, …).',
+    'A claim is a lease: it ends by itself at lease_until. Heartbeat to keep it. An expired claim can be taken.',
+    'Every write needs X-Agent and appends events. Follow GET /v1/events?since=<next>&wait=25.',
+    'Optimistic concurrency: PATCH with if_version (409 version_conflict returns the current item).',
+    'Idempotent POST: header Idempotency-Key (or ?_idem=) — the same key replays the first answer for 24 h.',
+    'ext = an external key ("linear:DEV-12", "improvement:…"); POST /v1/items with an existing ext returns that item.',
+  ],
+  endpoints: ENDPOINTS.map(([method, path, does, params]) => ({ method, path, does, ...(params ? { params } : {}) })),
+};
+
+export const GUIDE = `# Agent hub — how to work here
+
+The pipeline: **todo → coded → integrated → done** (+ cancelled). Every task starts todo and carries a
+**context** (what to do and why). Three roles move it; nothing else changes the stage.
+
+Every request: \`Authorization: Bearer <token>\`. Every write: \`X-Agent: <you>\`. First:
+\`POST /v1/agents/register {"role":"coding"}\` (or integrator / test).
+
+## Coding agent — todo → coded
+- You do not care about conflicts or blockers. One task at a time; as many coding agents as tasks.
+- \`POST /v1/claim-next {}\` → \`GET /v1/items/<id>/brief\` → write the code on a clean base (note the commit as base).
+- \`POST /v1/items/<id>/code {"patch":"<git diff>","base":"<sha>","notes":"<what you did, what to watch>"}\`
+  (or \`{"branch":"worker/x","commit":"<sha>","files":[...]}\` for a pushed branch). The files become the task's scope.
+- Keep the lease while you work: \`POST /v1/items/<id>/heartbeat\` (default lease 900 s).
+
+## Integrator — coded → integrated
+- You care about conflicts and order. You may take a coded task only when every blocker is integrated, done or
+  cancelled, and its files do not overlap a task another integrator holds (409 scope_conflict names it).
+- \`POST /v1/claim-next {}\` → \`GET /v1/items/<id>/brief\` + \`GET /v1/items/<id>/patch\` → read the code AND the context,
+  apply it to the whole codebase (resolve conflicts, adapt to what landed meanwhile), run the checks.
+- \`POST /v1/items/<id>/integrate {"commit":"<sha>","branch":"<integration branch>","notes":"…"}\`.
+- Code you cannot use: \`POST /v1/items/<id>/reject {"reason":"…"}\` → back to todo for a coding agent.
+- Helpers: \`POST /v1/agents/register {"role":"integrator","parent":"<you>"}\` as the helper; depth ≤ 3. Your family
+  shares your scope (no conflict among yourselves).
+
+## Test agent — integrated → done
+- integrated means: in the codebase, NOT tested yet. done means: tested.
+- \`POST /v1/claim-next {}\` → test the integrated behaviour (the brief says which commit integrated it).
+- Works: \`POST /v1/items/<id>/pass {"report":"<what you ran, results>","commit":"<sha tested>"}\`.
+- Broken: \`POST /v1/items/<id>/reject {"to":"coded","reason":"…"}\` (integration wrong) or \`"to":"todo"\` (code wrong).
+
+## Everybody
+- Board: \`GET /v1/board\`. Your queue: \`GET /v1/items?for=<role>&format=lines\`.
+- New work you find: \`POST /v1/items {"title":"…","context":"…","kind":"bug","priority":70}\`; order with \`blocked_by\`.
+- Shared resources (a branch, the E2E stack on port 8797): \`POST /v1/locks/<name> {"lease_s":1800}\`; \`DELETE\` when done.
+- Messages: \`POST /v1/messages {"to":"<agent>","body":"…"}\`; read \`GET /v1/messages?unread=1&wait=25\`.
+- Changes: \`GET /v1/events?since=<next>&wait=25&not_agent=<you>\`.
+- Never put secrets, tokens, passwords or personal data (phone numbers, addresses) in tasks, context, code, comments or messages.
+`;
