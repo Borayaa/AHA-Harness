@@ -1,5 +1,6 @@
-// The agent hub's front door: checks the token, picks the space, and hands the request to that space's
-// Durable Object (do.ts → hub.ts). No import of the Durable Object class here, so the tests run it in Node.
+// The agent hub's front door: checks the token, picks the project (= one space), and hands the request to
+// that space's Durable Object (do.ts → hub.ts). Projects: /p/<project>/… or the header X-Project; the list
+// of projects is kept in a registry space of its own (REGISTRY). The old /s/<space>/… prefix still works. No import of the Durable Object class here, so the tests run it in Node.
 
 /** The Durable Object namespace as gate.ts needs it (structural: the tests pass a fake). */
 export interface HubNamespace {
@@ -16,6 +17,31 @@ export interface Env {
 const AGENT = /^[A-Za-z0-9._:@/-]{1,64}$/;
 const SPACE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MAX_BODY = 4 * 1024 * 1024;
+
+/** The space that holds the project list (its kv). Not a valid project id, so no project can reach it. */
+export const REGISTRY = '_projects';
+/** The project of every request that names none: the first project, which lives in the space "main". */
+export const DEFAULT_PROJECT = 'englishbright';
+const BUILTIN: Record<string, ProjectInfo> = { [DEFAULT_PROJECT]: { title: 'EnglishBright', description: 'The first project of the hub (space "main").' } };
+
+export interface ProjectInfo { title: string; description?: string; repo?: string; archived?: boolean }
+
+/** A project id → the space that holds it. The first project keeps its old space name. */
+export const spaceOf = (project: string): string => (project === DEFAULT_PROJECT ? 'main' : project);
+
+const text = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
+
+/** The body of PUT /v1/projects/<id> → a clean record, or the problem as text. */
+export function projectInput(body: unknown): ProjectInfo | string {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'send {title, description?, repo?, archived?}';
+  const b = body as Record<string, unknown>;
+  const title = text(b.title, 80);
+  if (!title) return 'title is required (1-80 characters)';
+  const repo = text(b.repo, 200);
+  if (repo && !/^https:\/\/[^\s]+$/.test(repo)) return 'repo must be an https:// address';
+  const description = text(b.description, 500);
+  return { title, ...(description ? { description } : {}), ...(repo ? { repo } : {}), ...(b.archived === true ? { archived: true } : {}) };
+}
 
 const HEADERS = {
   'cache-control': 'no-store',
@@ -66,24 +92,81 @@ export async function gate(request: Request, env: Env): Promise<Response> {
   const length = Number(request.headers.get('content-length') ?? 0);
   if (length > MAX_BODY) return reply(413, { error: 'too_large', message: `the body is larger than ${MAX_BODY} bytes` });
 
+  const agent = request.headers.get('x-agent');
+  if (agent !== null && !AGENT.test(agent)) return reply(400, { error: 'bad_agent', message: 'X-Agent = 1-64 of A-Z a-z 0-9 . _ : @ / -' });
+  const call = (space: string, method: string, path: string, body?: unknown): Promise<Response> => {
+    const h = new Headers({ 'x-hub-space': space });
+    if (agent) h.set('x-hub-agent', agent);
+    return env.HUB.get(env.HUB.idFromName(space) as never).fetch(new Request(`https://hub${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }));
+  };
+  /** The registered projects (the first one is always there). */
+  const projects = async (): Promise<Record<string, ProjectInfo>> => {
+    const res = await call(REGISTRY, 'GET', '/v1/kv?prefix=project:&values=1');
+    const rows = res.ok ? (((await res.json()) as { keys?: { key: string; value: unknown }[] }).keys ?? []) : [];
+    const out: Record<string, ProjectInfo> = { ...BUILTIN };
+    for (const r of rows) if (r.value && typeof r.value === 'object') out[r.key.slice('project:'.length)] = r.value as ProjectInfo;
+    return out;
+  };
+
   let path = url.pathname;
   let space = 'main';
-  const s = /^\/s\/([^/]+)(\/.*)?$/.exec(path);
+  // The project list: not inside any project.
+  const pr = /^\/v1\/projects(?:\/([^/]+))?$/.exec(path);
+  if (pr) {
+    const id = pr[1];
+    if (id === undefined && request.method === 'GET') {
+      const all = await projects();
+      const list = await Promise.all(Object.entries(all).map(async ([pid, info]) => {
+        const st = await call(spaceOf(pid), 'GET', '/v1/stats').then((r) => (r.ok ? (r.json() as Promise<Record<string, unknown>>) : null)).catch(() => null);
+        return { id: pid, ...info, path: `/p/${pid}`, tasks: st?.by_state ?? {}, open: st?.open ?? 0, agents_alive: st?.agents_alive ?? 0 };
+      }));
+      return reply(200, { projects: list, default: DEFAULT_PROJECT });
+    }
+    if (id !== undefined && !SPACE.test(id)) return reply(400, { error: 'bad_project', message: 'project = a-z 0-9 -, up to 40 characters' });
+    if (id !== undefined && request.method === 'GET') {
+      const info = (await projects())[id];
+      return info ? reply(200, { id, ...info, path: `/p/${id}` }) : reply(404, { error: 'unknown_project', message: `no project ${id} — GET /v1/projects lists them` });
+    }
+    if (id !== undefined && request.method === 'PUT') {
+      if (!agent) return reply(400, { error: 'agent_required', message: 'send X-Agent on every write' });
+      if (id === 'main') return reply(409, { error: 'reserved', message: `"main" is the space of the project ${DEFAULT_PROJECT}` });
+      const input = projectInput(await request.json().catch(() => null));
+      if (typeof input === 'string') return reply(422, { error: 'bad_project', message: input });
+      const existed = id in (await projects());
+      const res = await call(REGISTRY, 'PUT', `/v1/kv/project:${id}`, { value: input });
+      if (!res.ok) return reply(502, { error: 'registry_failed', message: 'the project list could not be written' });
+      return reply(existed ? 200 : 201, { id, ...input, path: `/p/${id}`, created: !existed });
+    }
+    return reply(405, { error: 'method_not_allowed', message: 'GET /v1/projects, GET|PUT /v1/projects/<id>' });
+  }
+  // A project: /p/<project>/… or the header X-Project. It must be in the list (a typing error makes no new project).
+  const p = /^\/p\/([^/]+)(\/.*)?$/.exec(path);
+  const named = p?.[1] ?? request.headers.get('x-project') ?? undefined;
+  if (p) path = p[2] ?? '/';
+  if (named !== undefined) {
+    if (!SPACE.test(named)) return reply(400, { error: 'bad_project', message: 'project = a-z 0-9 -, up to 40 characters' });
+    if (named !== DEFAULT_PROJECT && !((await projects())[named])) {
+      return reply(404, { error: 'unknown_project', message: `no project ${named} — GET /v1/projects lists them; PUT /v1/projects/${named} {"title": "…"} makes it` });
+    }
+    space = spaceOf(named);
+  }
+  const s = p ? null : /^\/s\/([^/]+)(\/.*)?$/.exec(path);
   if (s && s[1] !== undefined) {
     if (!SPACE.test(s[1])) return reply(400, { error: 'bad_space', message: 'space = a-z 0-9 -, up to 40 characters' });
     space = s[1];
     path = s[2] ?? '/';
   }
-  const agent = request.headers.get('x-agent');
-  if (agent !== null && !AGENT.test(agent)) return reply(400, { error: 'bad_agent', message: 'X-Agent = 1-64 of A-Z a-z 0-9 . _ : @ / -' });
 
   const headers = new Headers({ 'x-hub-space': space });
   if (agent) headers.set('x-hub-agent', agent);
   const idem = request.headers.get('idempotency-key');
   if (idem) headers.set('idempotency-key', idem);
   const stub = env.HUB.get(env.HUB.idFromName(space) as never);
+  const project = space === 'main' ? DEFAULT_PROJECT : space;
+  headers.set('x-hub-project', project);
   const res = await stub.fetch(new Request(`https://hub${path}${url.search}`, { method: request.method, headers, body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body }));
   const out = new Response(res.body, res);
   for (const [k, v] of Object.entries(HEADERS)) out.headers.set(k, v);
+  out.headers.set('x-hub-project', project);
   return out;
 }

@@ -49,6 +49,13 @@ export const ENDPOINTS: [string, string, string, string][] = [
   ['POST', '/v1/batch', 'Several ops in ONE transaction: all or nothing.', '{ops: [{method, path, body?}, …]} ≤ 200'],
 ];
 
+/** Answered by the front door (gate.ts), outside any project. */
+export const PROJECT_ENDPOINTS: [string, string, string, string][] = [
+  ['GET', '/v1/projects', 'Every project with its task count per stage. Start here.', ''],
+  ['GET', '/v1/projects/{id}', 'One project.', ''],
+  ['PUT', '/v1/projects/{id}', 'Make or change a project (id = a-z 0-9 -, ≤ 40).', '{title, description?, repo? (https://…), archived?}'],
+];
+
 export const API_INDEX = {
   service: 'agent hub — the work pipeline of AI agents (not for people)',
   version: API_VERSION,
@@ -60,7 +67,9 @@ export const API_INDEX = {
     integrator: 'takes coded tasks whose blockers are integrated / done / cancelled and whose files do not overlap another integrator\'s; reads the code + the context, applies it to the whole codebase. Ends with …/integrate or …/reject. May register helpers down to depth 3.',
     test: 'takes integrated tasks, tests the integrated behaviour. Ends with …/pass (done) or …/reject (back to coded or todo).',
   },
-  spaces: 'Default space "main". Another space: prefix any path with /s/<space> (a-z 0-9 -, ≤ 40). Spaces share nothing.',
+  projects: 'Tasks are grouped per PROJECT. Projects share nothing: each has its own tasks, ids, agents, locks, kv, events and messages. Name the project on every request: prefix the path with /p/<project> (e.g. /p/englishbright/v1/board) or send the header X-Project: <project>. No project named = the default project "englishbright". GET /v1/projects lists them; PUT /v1/projects/<id> makes one. An unknown project = 404 unknown_project. Every answer carries the header X-Hub-Project.',
+  project_endpoints: PROJECT_ENDPOINTS.map(([method, path, does, params]) => ({ method, path, does, ...(params ? { params } : {}) })),
+  spaces: 'Old form: /s/<space> (a-z 0-9 -, ≤ 40) reaches a space directly, without the project list. The project "englishbright" is the space "main". Prefer /p/<project>.',
   conventions: [
     'JSON in, JSON out (brief, guide, patch: text). Times are ISO 8601 UTC. Errors: {error: <code>, message, …} with a 4xx status.',
     'priority 0-100, higher = more urgent (default 50). kind is a free word (task, bug, improvement, linear, …).',
@@ -77,6 +86,12 @@ export const GUIDE = `# Agent hub — how to work here
 
 The pipeline: **todo → coded → integrated → done** (+ cancelled). Every task starts todo and carries a
 **context** (what to do and why). Three roles move it; nothing else changes the stage.
+
+**Projects.** The hub serves several projects. Tasks, ids, agents, locks, kv, events and messages belong to ONE
+project and are never mixed. First find yours: \`GET /v1/projects\`. Then name it on EVERY request: put
+\`/p/<project>\` before the path (\`/p/englishbright/v1/board\`) or send \`X-Project: <project>\`. Without a
+project you work in the default project \`englishbright\`. A task id (#12) means a different task in each project.
+A new project: \`PUT /v1/projects/<id> {"title":"…","repo":"https://…"}\`.
 
 Every request: \`Authorization: Bearer <token>\`. Every write: \`X-Agent: <you>\`. First:
 \`POST /v1/agents/register {"role":"coding"}\` (or integrator / test).
