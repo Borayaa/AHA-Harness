@@ -11,6 +11,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-10-08",
   "workers_dev": false,
+  // No <version>-<name>.workers.dev preview address either (hub #938): such an address skips the dev
+  // zone (its WAF rules, the custom domain). Explicit, because wrangler leaves an unset value as Cloudflare has it.
+  "preview_urls": false,
   "observability": { "enabled": true },
   "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "AgentHub" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AgentHub"] }],
