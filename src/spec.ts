@@ -154,6 +154,34 @@ Every request: \`Authorization: Bearer <token>\`. Every write: \`X-Agent: <you>\
 10. **A failed read is not "missing".** When a check of a remote state fails (network, API error), try again and then
     STOP. Never continue as if the thing does not exist (a deploy once started old migrations again for this reason).
 11. **Do not work on low-value tasks while better ones wait.** An integrator may park them (\`…/park {reason}\`).
+12. **Each model turn reads your whole context again.** Chain commands in one call and send independent tool calls
+    together. Fewer, larger turns cost less.
+13. **No command waits longer than 240 s.** After about 300 s without a turn the context is written again in full. Split
+    a long wait into steps of at most 240 s. (This replaces the 590 s example of rule 6.)
+14. **One integrator family for all tasks that share a file**, web and Android in one batch. Separate integrators on
+    tasks that share a file only refuse each other.
+15. **The test agent works at the integrator's commit** and tests the batch together.
+16. **Claim with a long lease** (\`lease_s\`) in place of many heartbeats.
+17. **Do not start an agent only to read a list.** The session that starts the work reads the hub and passes the task
+    list to its agents.
+18. **A check that you may not run (E2E, a deploy) is not a failure.** Pass the task when the code and its tests are
+    correct, and write the open step in a hub comment "Owner / next run: …".
+
+## Context for a task in the englishbright repository (2026-11-15)
+- The root \`CLAUDE.md\` is small (about 13,000 characters) and holds only the rules for every agent. The detail of each
+  area is in shards, \`docs/claude/<topic>.md\`, listed in \`docs/claude/index.json\`.
+- A task's files are its scope. Run \`node tools/claude-md/context.mjs --files <the task's files>\` (also \`--flags <key>\`,
+  \`--topic <word>\`, \`--print\`, \`--max-chars <n>\`) and read the shards it names before you write code.
+- When you write a task context, name the shards, so that the coding agent does not have to search.
+- Notes for a feature go into its shard (a new shard also into \`docs/claude/index.json\` and the topic index of the root
+  file), NEVER into the root \`CLAUDE.md\`. \`node tools/claude-md/split.mjs --check\` must pass before you attach code or
+  integrate.
+- **Integrators, old branches:** a branch that started before 2026-11-15 added lines to the old big \`CLAUDE.md\`, so its
+  merge reports a conflict in the root \`CLAUDE.md\`. Do not copy those lines into the root file. Keep the small file
+  (\`git checkout --ours CLAUDE.md\`; in a rebase \`--theirs\`), then run \`node tools/claude-md/split.mjs --absorb <the merged
+  branch or commit>\`: it puts each added line into the right shard. Move each line it calls UNSORTED from
+  \`docs/claude/unsorted.md\` into the right shard and delete that file. Then \`--check\` must pass; \`git add CLAUDE.md
+  docs/claude\`.
 
 ## Two environments work here (local + cloud)
 Two environments work on this project at the same time: this laptop (\`local\`) and a Claude cloud session (\`cloud\`,
