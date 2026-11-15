@@ -57,10 +57,11 @@ const fail = (status: number, code: string, message: string, extra: Record<strin
 /**
  * The pipeline (owner spec 2026-11-08): every task starts todo → a CODING agent attaches its code → coded →
  * an INTEGRATOR applies it to the whole codebase → integrated → a TEST agent tests the integrated behaviour →
- * done. cancelled = dropped. The stage moves only through the role actions (code / integrate / pass /
- * reject / cancel / reopen), never by PATCH.
+ * done. cancelled = dropped. parked = kept for later (owner 2026-11-12: low-value tasks leave the queues; no role's
+ * queue or claim-next offers a parked task; its code, if any, stays attached). The stage moves only through the
+ * role actions (code / integrate / pass / reject / cancel / reopen / park / unpark), never by PATCH.
  */
-export const STAGES = ['todo', 'coded', 'integrated', 'done', 'cancelled'] as const;
+export const STAGES = ['todo', 'coded', 'integrated', 'done', 'cancelled', 'parked'] as const;
 export type Stage = (typeof STAGES)[number];
 export const CLOSED_STATES = ['done', 'cancelled'] as const;
 const CLOSED_SQL = CLOSED_STATES.map((s) => `'${s}'`).join(',');
@@ -320,6 +321,10 @@ export class Hub {
         return this.cancelOrReopen(req, b!, 'cancelled');
       case key === 'POST items' && !!b && c === 'reopen':
         return this.cancelOrReopen(req, b!, 'todo');
+      case key === 'POST items' && !!b && c === 'park':
+        return this.park(req, b!);
+      case key === 'POST items' && !!b && c === 'unpark':
+        return this.unpark(req, b!);
       case key === 'GET items' && !!b && c === 'artifacts' && !d:
         return this.listArtifacts(b!);
       case key === 'GET items' && !!b && c === 'artifacts' && !!d:
@@ -918,12 +923,14 @@ export class Hub {
     const files = [...new Set([...(patch ? filesOfPatch(patch) : []), ...declared])].sort();
     if (!files.length) fail(422, 'no_files', 'name the files the code touches: they are the scope integrators check for conflicts (send files: [...])');
     return this.write(() => {
-      const row = this.actionRow(ref, who, ['todo'], false);
+      const row = this.actionRow(ref, who, ['todo', 'parked'], false);
       const id = Number(row.id);
       const rev = Number(row.rev ?? 0) + 1;
+      // A task parked while its coding agent worked: the code is stored, the task stays parked (unpark → coded).
+      const next: Stage = row.state === 'parked' ? 'parked' : 'coded';
       const art = this.artifact(id, rev, 'code', who, patch, { branch, commit, base, notes, has_patch: !!patch, bytes: patch?.length ?? 0 }, files);
       if (notes) this.insertComment(id, who.name, 'result', notes, { artifact: art, rev });
-      const updated = this.dropClaim(id, who.name, 'coded', { scope: files, rev });
+      const updated = this.dropClaim(id, who.name, next, { scope: files, rev });
       this.event(who.name, 'item.coded', id, { rev, artifact: art, files: files.length, branch, commit });
       return { status: 200, json: { ...this.present(updated), artifact: art } };
     });
@@ -998,6 +1005,41 @@ export class Hub {
       if (reason) this.insertComment(id, who.name, to === 'cancelled' ? 'cancel' : 'reopen', reason, null);
       const updated = this.dropClaim(id, who.name, to);
       this.event(who.name, to === 'cancelled' ? 'item.cancelled' : 'item.reopened', id, { from: row.state });
+      return { status: 200, json: this.present(updated) };
+    });
+  }
+
+  /**
+   * Integrator: todo / coded → parked ("later": the task adds little value now). It leaves every queue; a claim on it
+   * ends; attached code stays. The reason is required: it is the record of why the task waits.
+   */
+  private park(req: HubRequest, ref: string): HubResponse {
+    const who = this.needRole(req, ['integrator']);
+    const reason = str(body(req.body).reason, 'reason', LIMITS.message, { min: 1 });
+    return this.write(() => {
+      // Not actionRow: a park also ends another agent's claim (that agent may still attach its code, see submitCode).
+      const row = this.find(ref);
+      if (row.state !== 'todo' && row.state !== 'coded') fail(409, 'wrong_stage', `#${row.id} is ${row.state}; this needs todo or coded`, { state: row.state });
+      const id = Number(row.id);
+      this.insertComment(id, who.name, 'park', reason, { from: row.state });
+      const updated = this.dropClaim(id, who.name, 'parked');
+      this.event(who.name, 'item.parked', id, { from: row.state });
+      return { status: 200, json: this.present(updated) };
+    });
+  }
+
+  /** Integrator: parked → coded when code is attached, else todo. */
+  private unpark(req: HubRequest, ref: string): HubResponse {
+    const who = this.needRole(req, ['integrator']);
+    const b = body(req.body);
+    const reason = b.reason == null ? null : str(b.reason, 'reason', LIMITS.message, { min: 1 });
+    return this.write(() => {
+      const row = this.actionRow(ref, who, ['parked'], false);
+      const id = Number(row.id);
+      const to: Stage = Number(row.rev ?? 0) > 0 ? 'coded' : 'todo';
+      if (reason) this.insertComment(id, who.name, 'unpark', reason, null);
+      const updated = this.dropClaim(id, who.name, to);
+      this.event(who.name, 'item.unparked', id, { to });
       return { status: 200, json: this.present(updated) };
     });
   }

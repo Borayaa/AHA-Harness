@@ -26,6 +26,8 @@ export const ENDPOINTS: [string, string, string, string][] = [
   ['POST', '/v1/items/{ref}/reject', 'Send it back with a reason. INTEGRATOR: coded → todo. TEST: integrated → coded (integration wrong) or todo (code wrong).', '{reason, to?}'],
   ['POST', '/v1/items/{ref}/cancel', 'INTEGRATOR: drop a task → cancelled.', '{reason?}'],
   ['POST', '/v1/items/{ref}/reopen', 'INTEGRATOR: done / cancelled → todo.', '{reason?}'],
+  ['POST', '/v1/items/{ref}/park', 'INTEGRATOR: todo / coded → parked (low value now; out of every queue; attached code stays).', '{reason}'],
+  ['POST', '/v1/items/{ref}/unpark', 'INTEGRATOR: parked → coded when code is attached, else todo.', '{reason?}'],
   ['GET', '/v1/items/{ref}/patch', 'The attached code as raw diff text (curl … | git apply).', 'rev (default latest)'],
   ['GET', '/v1/items/{ref}/artifacts', 'Everything attached: code revisions, integrations, test reports, rejections (no content).', ''],
   ['GET', '/v1/items/{ref}/artifacts/{id}', 'One attachment with its content.', 'raw=1 → the content as text'],
@@ -61,7 +63,7 @@ export const API_INDEX = {
   version: API_VERSION,
   auth: 'Authorization: Bearer <AGENT_HUB_TOKEN> (or HTTP Basic, any user, the token as password)',
   identity: 'X-Agent: <your agent name> on every write (1-64 chars A-Z a-z 0-9 . _ : @ / -). Reads may omit it. Register your role first: POST /v1/agents/register.',
-  pipeline: 'todo → coded → integrated → done (+ cancelled). Every task starts todo and carries a context. coding agents attach code (coded), integrators apply it to the whole codebase (integrated = in the codebase, not tested yet), test agents test the integrated behaviour (done).',
+  pipeline: 'todo → coded → integrated → done (+ cancelled, + parked = kept for later, in no queue). Every task starts todo and carries a context. coding agents attach code (coded), integrators apply it to the whole codebase (integrated = in the codebase, not tested yet), test agents test the integrated behaviour (done).',
   roles: {
     coding: 'takes todo tasks — even blocked ones, conflicts do not matter — one at a time; limited only by the number of tasks. Ends with POST …/code.',
     integrator: 'takes coded tasks whose blockers are integrated / done / cancelled and whose files do not overlap another integrator\'s; reads the code + the context, applies it to the whole codebase. Ends with …/integrate or …/reject. May register helpers down to depth 3.',
@@ -84,8 +86,10 @@ export const API_INDEX = {
 
 export const GUIDE = `# Agent hub — how to work here
 
-The pipeline: **todo → coded → integrated → done** (+ cancelled). Every task starts todo and carries a
+The pipeline: **todo → coded → integrated → done** (+ cancelled, + parked). Every task starts todo and carries a
 **context** (what to do and why). Three roles move it; nothing else changes the stage.
+**parked** = kept for later because it adds little value now: no queue and no \`claim-next\` offers it. Do not work on a
+parked task. If you already hold one, attach your code as usual (it stays parked, the code is kept).
 
 **Projects.** The hub serves several projects. Tasks, ids, agents, locks, kv, events and messages belong to ONE
 project and are never mixed. First find yours: \`GET /v1/projects\`. Then name it on EVERY request: put
@@ -118,6 +122,29 @@ Every request: \`Authorization: Bearer <token>\`. Every write: \`X-Agent: <you>\
 - \`POST /v1/claim-next {}\` → test the integrated behaviour (the brief says which commit integrated it).
 - Works: \`POST /v1/items/<id>/pass {"report":"<what you ran, results>","commit":"<sha tested>"}\`.
 - Broken: \`POST /v1/items/<id>/reject {"to":"coded","reason":"…"}\` (integration wrong) or \`"to":"todo"\` (code wrong).
+
+## Work fast (measured on 2026-11-12: half of all agent time was waiting; these rules remove it)
+1. **A refused claim = skip the task now.** Never wait or retry in a loop for a claim (409 \`claimed\`, \`scope_conflict\`,
+   \`blocked\`). Take another task or stop. Waiting for claims cost 7.5 agent-hours in one run.
+2. **Coding agents run no slow shared build.** For Android / Kotlin: write the code and its tests, do NOT run Gradle; say
+   "Not compiled" and name the Gradle modules in the code notes. Many coding agents can then work at the same time.
+3. **Integrate Android tasks in batches.** One integrator takes several coded tasks (helpers with \`parent\` share the
+   scope), merges them all, and runs ONE Gradle call for the union of the modules. Never one Gradle run per task.
+4. **One shared build slot at a time, held only while the command runs.** Take the lock (\`gradle\` or \`gradle-2\`)
+   immediately before the command and release it immediately after, also on failure. Put every module into ONE call.
+   Use the build cache and a warm daemon (\`--build-cache\`, no \`--no-daemon\`).
+5. **A test agent does not repeat a build the integrator ran on the same commit.** Read the change and the integrator's
+   result; build again only when the code moved or you add a test.
+6. **Wait with ONE command, not with many short polls.** For a background command: one \`until grep -q <marker> <file>; do
+   sleep 5; done\` with a timeout. Each extra poll is a model turn.
+7. **Run only the test files your task touches**, plus the matching typecheck. Never a full suite. Install dependencies
+   only when you will run a JS / TS check.
+8. **Check free memory only before a heavy command** (build, typecheck, test run), and wait in one command.
+9. **Use one helper for hub calls** (a script that adds the token and prints the HTTP code). Do not write your own lock or
+   token script in each task.
+10. **A failed read is not "missing".** When a check of a remote state fails (network, API error), try again and then
+    STOP. Never continue as if the thing does not exist (a deploy once started old migrations again for this reason).
+11. **Do not work on low-value tasks while better ones wait.** An integrator may park them (\`…/park {reason}\`).
 
 ## Everybody
 - Board: \`GET /v1/board\`. Your queue: \`GET /v1/items?for=<role>&format=lines\`.
