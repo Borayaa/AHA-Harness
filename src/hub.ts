@@ -276,7 +276,7 @@ export class Hub {
     const seg = path.split('/').filter(Boolean).map(decodeURIComponent);
     if (seg.length === 0 || (seg.length === 1 && seg[0] === 'v1')) {
       if (method !== 'GET') fail(405, 'method', 'GET only');
-      return { status: 200, json: { ...API_INDEX, space: req.space, you: req.agent } };
+      return { status: 200, json: { ...API_INDEX, project: req.space === 'main' ? 'englishbright' : req.space, space: req.space, you: req.agent } };
     }
     if (seg[0] !== 'v1') fail(404, 'not_found', 'every endpoint is under /v1 — GET / lists them');
     const [, a, b, c, d] = seg;
