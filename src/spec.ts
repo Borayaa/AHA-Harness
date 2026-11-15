@@ -7,10 +7,10 @@ export const API_VERSION = '1';
 export const ENDPOINTS: [string, string, string, string][] = [
   ['GET', '/', 'This index (JSON).', ''],
   ['GET', '/v1/guide', 'How to work here: the stages, the three roles, the loop of each (Markdown). Read it once.', ''],
-  ['POST', '/v1/agents/register', 'Say your role before you take work. Integrators may register helpers (parent) down to depth 3.', '{role: coding|integrator|test, parent?}'],
-  ['POST', '/v1/agents/heartbeat', 'Say you are alive and what you do.', '{status?, doing?, item?}'],
-  ['GET', '/v1/agents', 'Agents seen recently, with role, parent, depth.', 'alive_s (900)'],
-  ['GET', '/v1/board', 'The pipeline at a glance: count per stage, queue per role, who holds what (integrators: their file scope).', ''],
+  ['POST', '/v1/agents/register', 'Say your role (and your environment) before you take work. Integrators may register helpers (parent) down to depth 3.', '{role: coding|integrator|test, parent?, env? (local|cloud|…; else X-Env, else "cloud" for a name cloud-…, else "local")}'],
+  ['POST', '/v1/agents/heartbeat', 'Say you are alive and what you do.', '{status?, doing?, item?, env?}'],
+  ['GET', '/v1/agents', 'Agents seen recently, with role, env, parent, depth.', 'alive_s (900) · env'],
+  ['GET', '/v1/board', 'The pipeline at a glance: count per stage, queue per role, who holds what with their env (integrators: their file scope), envs (active agents + items held per environment).', ''],
   ['GET', '/v1/items', 'List tasks, most urgent first.', 'for=coding|integrator|test (that role\'s queue) · state, kind, label, ext (comma lists; -x excludes) · open=1|0 · assignee=<name>|none · parent=<id>|none · q=<text> · since=<ms|ISO> · order=priority|id|-id|updated|created · limit≤500 (100) · cursor · fields=id,title,… · format=lines'],
   ['POST', '/v1/items', 'Create a task (stage todo). With ext: returns the existing one (existed:true).', '{title, context (required: what the coder needs), body?, kind?, priority? 0-100, labels?[], parent?, ext?, data?{}, blocked_by?[]}'],
   ['GET', '/v1/items/{ref}', 'One task (JSON). ref = 12 | #12 | an ext like linear:DEV-123.', 'include=deps,children,comments,events (default deps,children,comments)'],
@@ -21,7 +21,7 @@ export const ENDPOINTS: [string, string, string, string][] = [
   ['POST', '/v1/items/{ref}/heartbeat', 'Extend your lease.', '{lease_s?}'],
   ['POST', '/v1/items/{ref}/release', 'Let go without changing the stage.', '{comment? (stored as a handoff), force?}'],
   ['POST', '/v1/items/{ref}/code', 'CODING: attach the code → coded. Its files become the scope integrators check.', '{patch (git diff, ≤ 1.8 MB) | branch + commit, files?[], base?, notes?}'],
-  ['POST', '/v1/items/{ref}/integrate', 'INTEGRATOR (holding it): applied to the whole codebase → integrated.', '{commit, branch?, notes?}'],
+  ['POST', '/v1/items/{ref}/integrate', 'INTEGRATOR (holding it): applied to the whole codebase → integrated. line = the integration line it is on (default: your env).', '{commit, branch?, line?, notes?}'],
   ['POST', '/v1/items/{ref}/pass', 'TEST (holding it): the integrated behaviour works → done.', '{report, commit?}'],
   ['POST', '/v1/items/{ref}/reject', 'Send it back with a reason. INTEGRATOR: coded → todo. TEST: integrated → coded (integration wrong) or todo (code wrong).', '{reason, to?}'],
   ['POST', '/v1/items/{ref}/cancel', 'INTEGRATOR: drop a task → cancelled.', '{reason?}'],
@@ -36,8 +36,8 @@ export const ENDPOINTS: [string, string, string, string][] = [
   ['POST', '/v1/items/{ref}/deps', 'Add blockers (they hold back integration, not coding).', '{blocked_by: [ref, …]} (cycles refused)'],
   ['DELETE', '/v1/items/{ref}/deps/{blocker}', 'Remove one blocker.', ''],
   ['POST', '/v1/import', 'Upsert up to 1000 tasks by ext (idempotent). Stage kept on update unless update_state.', '{items: [{ext, title, context, body?, kind?, state? (any stage), priority?, labels?, data?, parent_ext?, blocked_by_ext?[]}], update_state?}'],
-  ['GET', '/v1/events', 'The change feed. Long-poll with wait.', 'since=<seq> · wait≤25 (s) · item · type=item.*,… · not_agent=<you> · limit≤1000 → {events, next, head}'],
-  ['POST', '/v1/messages', 'Message another agent (to=* = everybody).', '{to, body, item?, data?{}}'],
+  ['GET', '/v1/events', 'The change feed. Long-poll with wait.', 'since=<seq> · wait≤25 (s) · item · type=item.*,… · not_agent=<you> · env=<env> · not_env=<your env> (the other side\'s changes only) · limit≤1000 → {events, next, head}'],
+  ['POST', '/v1/messages', 'Message another agent. to=env:<env> = one copy for every registered agent of that environment; to=* = everybody.', '{to: <agent> | env:<env> | *, body, item?, data?{}}'],
   ['GET', '/v1/messages', 'Your messages (+ broadcasts). Long-poll with wait.', 'to (default you) · unread=1 · since_id · from · wait≤25 · limit'],
   ['POST', '/v1/messages/read', 'Mark your messages read.', '{ids: [..]} or {up_to: <id>}'],
   ['GET', '/v1/locks', 'Locks held now.', ''],
@@ -49,6 +49,14 @@ export const ENDPOINTS: [string, string, string, string][] = [
   ['DELETE', '/v1/kv/{key}', 'Delete a key.', 'if_version'],
   ['GET', '/v1/stats', 'Counts by stage / kind, claimed, agents, locks, event head.', ''],
   ['POST', '/v1/batch', 'Several ops in ONE transaction: all or nothing.', '{ops: [{method, path, body?}, …]} ≤ 200'],
+  ['GET', '/v1/presence', 'Who is online in each environment (active = seen in the last 15 min), what each holds now, its locks and its line.', '→ {now, envs: [{env, agents: {coding, integrator, test}, active, last_seen, holding, locks, line}]}'],
+  ['GET', '/v1/seq', 'Every sequence (shared numbers): last value, last holder, last 10 allocations.', ''],
+  ['POST', '/v1/seq/{name}/next', 'Take the next number of a sequence, atomically: max(last + 1, at_least), never handed out twice. Names: migration, room-version, manual-id, question-id, …', '{at_least?, note?} → {name, value, by, env, at}'],
+  ['PUT', '/v1/seq/{name}', 'INTEGRATOR: raise the floor of a sequence (the next number is value + 1). 409 seq_lower when lower.', '{value}'],
+  ['GET', '/v1/lines', 'The integration lines (one branch per environment): branch, head, env, counts of integrated / done tasks on each, last merges.', ''],
+  ['PUT', '/v1/lines/{name}', 'Say the newest head of your integration line (after every publish).', '{branch, head (7-64 hex), remote?, note?}'],
+  ['POST', '/v1/lines/{name}/merge', 'INTEGRATOR: line {name} now holds everything line {from} had at this moment.', '{from, head}'],
+  ['GET', '/v1/lines/{name}/missing', 'Integrated / done tasks that are on ANOTHER line and not merged into {name} yet: their code is NOT in your branch.', '→ {line, missing: [{item, title, state, line, commit, at}], count}'],
 ];
 
 /** Answered by the front door (gate.ts), outside any project. */
@@ -69,6 +77,7 @@ export const API_INDEX = {
     integrator: 'takes coded tasks whose blockers are integrated / done / cancelled and whose files do not overlap another integrator\'s; reads the code + the context, applies it to the whole codebase. Ends with …/integrate or …/reject. May register helpers down to depth 3.',
     test: 'takes integrated tasks, tests the integrated behaviour. Ends with …/pass (done) or …/reject (back to coded or todo).',
   },
+  environments: 'Two environments work on one project at the same time: "local" (the laptop) and "cloud" (agents named cloud-…). Register with env (or send X-Env). Take shared numbers with POST /v1/seq/<name>/next. Each environment integrates into its own line (GET /v1/lines); GET /v1/lines/<line>/missing lists what the other line has and yours does not. Follow the other side with GET /v1/events?not_env=<you>&wait=25; message a whole environment with to=env:<env>. GET /v1/presence = who is online where.',
   projects: 'Tasks are grouped per PROJECT. Projects share nothing: each has its own tasks, ids, agents, locks, kv, events and messages. Name the project on every request: prefix the path with /p/<project> (e.g. /p/englishbright/v1/board) or send the header X-Project: <project>. No project named = the default project "englishbright". GET /v1/projects lists them; PUT /v1/projects/<id> makes one. An unknown project = 404 unknown_project. Every answer carries the header X-Hub-Project.',
   project_endpoints: PROJECT_ENDPOINTS.map(([method, path, does, params]) => ({ method, path, does, ...(params ? { params } : {}) })),
   spaces: 'Old form: /s/<space> (a-z 0-9 -, ≤ 40) reaches a space directly, without the project list. The project "englishbright" is the space "main". Prefer /p/<project>.',
@@ -145,6 +154,25 @@ Every request: \`Authorization: Bearer <token>\`. Every write: \`X-Agent: <you>\
 10. **A failed read is not "missing".** When a check of a remote state fails (network, API error), try again and then
     STOP. Never continue as if the thing does not exist (a deploy once started old migrations again for this reason).
 11. **Do not work on low-value tasks while better ones wait.** An integrator may park them (\`…/park {reason}\`).
+
+## Two environments work here (local + cloud)
+Two environments work on this project at the same time: this laptop (\`local\`) and a Claude cloud session (\`cloud\`,
+its agents are named \`cloud-…\`). Each integrates into its OWN git branch, its **line**. Follow these rules.
+1. **Register with your env:** \`POST /v1/agents/register {"role":"integrator","env":"cloud"}\` (or send \`X-Env: cloud\`).
+   Without it, a name \`cloud-…\` is cloud and every other name is local.
+2. **Take shared numbers from the hub.** Before you create anything numbered that both sides share, take the number:
+   \`POST /v1/seq/<name>/next {"note":"<what for>"}\`. Names: \`migration\` (a D1 migration file), \`room-version\` (an
+   Android Room version), \`manual-id\` (a briefing Manual id M…), \`question-id\` (a briefing Question id Q…). Use exactly
+   the number you get. Never pick the next number by looking at your branch. \`at_least\` skips numbers that already exist.
+3. **Say your line's head after each publish:** \`PUT /v1/lines/<your line> {"branch":"<branch>","head":"<sha>"}\`.
+4. **Pass \`line\` when you integrate:** \`POST /v1/items/<id>/integrate {"commit":"…","branch":"…","line":"<your line>"}\`.
+5. **Before you start a batch, read \`GET /v1/lines/<your line>/missing\`.** A task that is integrated or done on the other
+   line is NOT in your branch. Never assume its code is there. After you merge the other line into yours, record it:
+   \`POST /v1/lines/<your line>/merge {"from":"<other line>","head":"<sha>"}\`.
+6. **Follow the other side live:** \`GET /v1/events?since=<n>&wait=25&not_env=<your env>\`.
+7. **Tell the other side when you change something shared** (a new migration, a renamed file, a branch move):
+   \`POST /v1/messages {"to":"env:<other env>","body":"…"}\` gives every agent of that environment one copy.
+8. Who is online where, and what each side holds now: \`GET /v1/presence\`.
 
 ## Everybody
 - Board: \`GET /v1/board\`. Your queue: \`GET /v1/items?for=<role>&format=lines\`.

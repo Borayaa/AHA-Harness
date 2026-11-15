@@ -37,6 +37,7 @@ export class AgentHub extends DurableObject {
       query: url.searchParams,
       body,
       agent: request.headers.get('x-hub-agent'),
+      env: request.headers.get('x-hub-env'),
       space: request.headers.get('x-hub-space') ?? 'main',
     });
     if (res.text !== undefined) return new Response(res.text, { status: res.status, headers: { 'content-type': res.contentType ?? 'text/plain; charset=utf-8' } });

@@ -29,6 +29,8 @@ export interface HubRequest {
   /** The calling agent (X-Agent header); null = anonymous, may only read. */
   agent: string | null;
   space: string;
+  /** The caller's environment (X-Env header, checked by the gate); null / absent = not sent. */
+  env?: string | null;
 }
 
 export interface HubResponse {
@@ -138,7 +140,47 @@ CREATE TABLE IF NOT EXISTS agents (name TEXT PRIMARY KEY, status TEXT, doing TEX
 CREATE TABLE IF NOT EXISTS artifacts (id INTEGER PRIMARY KEY AUTOINCREMENT, item INTEGER NOT NULL, rev INTEGER NOT NULL, kind TEXT NOT NULL, agent TEXT, role TEXT, content TEXT, data TEXT, files TEXT NOT NULL DEFAULT '[]', at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS artifacts_item ON artifacts(item, id);
 CREATE TABLE IF NOT EXISTS idem (key TEXT PRIMARY KEY, status INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS seqs (name TEXT PRIMARY KEY, value INTEGER NOT NULL, holder TEXT, env TEXT, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS seq_allocs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, value INTEGER NOT NULL, holder TEXT, env TEXT, note TEXT, at INTEGER NOT NULL, UNIQUE (name, value));
+CREATE TABLE IF NOT EXISTS lines (name TEXT PRIMARY KEY, branch TEXT NOT NULL, head TEXT NOT NULL, remote INTEGER NOT NULL DEFAULT 0, note TEXT, env TEXT, updated_by TEXT, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS line_merges (id INTEGER PRIMARY KEY AUTOINCREMENT, line TEXT NOT NULL, from_line TEXT NOT NULL, head TEXT NOT NULL, upto_art INTEGER NOT NULL, agent TEXT, env TEXT, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS line_merges_line ON line_merges(line, from_line, id);
 `;
+
+/**
+ * Columns added after a space's database was first made. CREATE TABLE IF NOT EXISTS leaves an existing table as it
+ * is, so the Hub adds each missing column with ALTER TABLE … ADD COLUMN (checked with PRAGMA table_info first). The
+ * rows stay; a NULL env is read as the env the agent name implies (envFromName).
+ */
+export const UPGRADES: [table: string, column: string, type: string][] = [
+  ['agents', 'env', 'TEXT'],
+  ['events', 'env', 'TEXT'],
+  ['messages', 'via', 'TEXT'],
+];
+
+/** An environment (local, cloud, …), a sequence name, a line name. */
+const ENV_RE = /^[a-z0-9-]{1,32}$/;
+const SLUG_RE = /^[a-z0-9-]{1,40}$/;
+const HEX_RE = /^[0-9a-f]{7,64}$/;
+/** An agent counts as active this long after its last write. */
+export const ACTIVE_MS = 15 * 60 * 1000;
+/** Bound of every list the environment endpoints answer. */
+const ENV_LIST = 200;
+
+/** The env an agent name implies: "cloud-…" → cloud, anything else → local. */
+export const envFromName = (name: string | null | undefined): string => (name && name.toLowerCase().startsWith('cloud-') ? 'cloud' : 'local');
+/** The same rule in SQL, for a column that holds an agent name. */
+const envFromNameSql = (col: string) => `CASE WHEN ${col} LIKE 'cloud-%' THEN 'cloud' ELSE 'local' END`;
+/** The env of an agents row (a NULL env comes from an older database). */
+const AGENT_ENV_SQL = `COALESCE(env, ${envFromNameSql('name')})`;
+/**
+ * The newest integration of every integrated / done item, with its line. An integration without a line (older than
+ * the lines) is on the line its agent's name implies.
+ */
+const INTEGRATIONS_SQL = `SELECT i.id AS item, i.title, i.state, a.id AS art, a.at, a.agent, json_extract(a.data, '$.commit') AS commit_sha,
+    COALESCE(json_extract(a.data, '$.line'), ${envFromNameSql('a.agent')}) AS line
+  FROM items i JOIN artifacts a ON a.id = (SELECT MAX(x.id) FROM artifacts x WHERE x.item = i.id AND x.kind = 'integration')
+  WHERE i.state IN ('integrated', 'done')`;
 
 const ITEM_COLS = 'id, kind, title, body, context, state, priority, labels, parent, assignee, lease_until, ext, data, version, created_by, updated_by, created_at, updated_at, closed_at, scope, rev, claim_role, claim_root';
 const LIST_FIELDS = ['id', 'kind', 'title', 'state', 'priority', 'labels', 'parent', 'assignee', 'claim_role', 'claimed', 'lease_until', 'ext', 'rev', 'version', 'updated_at'];
@@ -198,12 +240,27 @@ const truthy = (v: string | null) => v !== null && v !== '0' && v !== 'false' &&
 
 export class Hub {
   private waiters = new Set<() => void>();
+  /** The agent and the X-Env of the request being routed (routing is synchronous: no two requests mix). */
+  private ctxAgent: string | null = null;
+  private ctxEnv: string | null = null;
 
   constructor(
     private db: Db,
     private now: () => number = () => Date.now(),
   ) {
     for (const stmt of SCHEMA.split(';').map((s) => s.trim()).filter(Boolean)) this.db.all(stmt);
+    for (const [table, column, type] of UPGRADES) {
+      const has = this.db.all(`PRAGMA table_info(${table})`).some((c) => c.name === column);
+      if (!has) this.db.all(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
+  }
+
+  /** The env of an agent: its registration, else the request's X-Env, else what its name implies. */
+  private envOf(agent: string | null): string | null {
+    if (!agent) return this.ctxEnv;
+    const row = this.db.all('SELECT env FROM agents WHERE name = ?', agent)[0];
+    if (row && typeof row.env === 'string' && row.env) return row.env;
+    return this.ctxEnv ?? envFromName(agent);
   }
 
   /** Wakes every long-poll waiting for events or messages. */
@@ -228,17 +285,21 @@ export class Hub {
   async handle(req: HubRequest): Promise<HubResponse> {
     try {
       const wait = req.query.get('wait');
-      const res = this.route(req);
-      // Long-poll: an empty feed answer waits for the next write (or the timeout), then asks again.
+      let res = this.route(req);
+      // Long-poll: an empty feed answer waits for the next write (or the timeout), then asks again. A write that the
+      // filters leave out (env=, not_env=, not_agent=, …) does not end the wait: it waits on until the deadline.
       if (wait && req.method === 'GET' && /^\/v1\/(events|messages)$/.test(req.path)) {
         const secs = Math.min(LIMITS.wait, Math.max(0, Number(wait) || 0));
         const empty = (r: HubResponse) => {
           const j = r.json as { events?: unknown[]; messages?: unknown[] } | undefined;
           return r.status === 200 && !!j && (j.events ?? j.messages ?? []).length === 0;
         };
-        if (secs > 0 && empty(res)) {
-          await this.waitForChange(secs);
-          return this.route(req);
+        const deadline = Date.now() + secs * 1000;
+        while (secs > 0 && empty(res)) {
+          const left = deadline - Date.now();
+          if (left <= 0) break;
+          await this.waitForChange(left / 1000);
+          res = this.route(req);
         }
       }
       return res;
@@ -260,13 +321,18 @@ export class Hub {
     return req.agent as string;
   }
 
-  private event(agent: string | null, type: string, item: number | null, data?: unknown) {
-    this.db.all('INSERT INTO events (at, agent, type, item, data) VALUES (?, ?, ?, ?, ?)', this.now(), agent, type, item, data === undefined ? null : JSON.stringify(data));
+  /** Appends one event; it records the env of the acting agent (or `env` when the caller knows it better). */
+  private event(agent: string | null, type: string, item: number | null, data?: unknown, env?: string) {
+    this.db.all('INSERT INTO events (at, agent, type, item, data, env) VALUES (?, ?, ?, ?, ?, ?)', this.now(), agent, type, item, data === undefined ? null : JSON.stringify(data), env ?? this.envOf(agent));
   }
 
-  /** Writes run in one transaction, then wake the long-polls. */
+  /** Writes run in one transaction (the writing agent counts as seen), then wake the long-polls. */
   private write<T>(fn: () => T): T {
-    const out = this.db.tx(fn);
+    const out = this.db.tx(() => {
+      const r = fn();
+      if (this.ctxAgent) this.db.all('UPDATE agents SET seen_at = ? WHERE name = ?', this.now(), this.ctxAgent);
+      return r;
+    });
     this.notify();
     return out;
   }
@@ -274,6 +340,8 @@ export class Hub {
   // ── Routing ──────────────────────────────────────────────────────────────────────────────────────
   route(req: HubRequest): HubResponse {
     const { method, path } = req;
+    this.ctxAgent = req.agent;
+    this.ctxEnv = req.env == null || req.env === '' ? null : str(req.env, 'X-Env', 32, { re: ENV_RE });
     const seg = path.split('/').filter(Boolean).map(decodeURIComponent);
     if (seg.length === 0 || (seg.length === 1 && seg[0] === 'v1')) {
       if (method !== 'GET') fail(405, 'method', 'GET only');
@@ -385,6 +453,22 @@ export class Hub {
         return this.stats();
       case key === 'POST batch':
         return this.batch(req);
+      case key === 'GET presence' && !b:
+        return this.presence();
+      case key === 'GET seq' && !b:
+        return this.listSeqs();
+      case key === 'POST seq' && !!b && c === 'next' && !d:
+        return this.nextSeq(req, b!);
+      case key === 'PUT seq' && !!b && !c:
+        return this.raiseSeq(req, b!);
+      case key === 'GET lines' && !b:
+        return this.listLines();
+      case key === 'PUT lines' && !!b && !c:
+        return this.putLine(req, b!);
+      case key === 'POST lines' && !!b && c === 'merge' && !d:
+        return this.mergeLine(req, b!);
+      case key === 'GET lines' && !!b && c === 'missing' && !d:
+        return this.missingOn(b!);
       default:
         return fail(404, 'not_found', `no endpoint ${req.method} ${req.path} — GET / lists them`);
     }
@@ -526,8 +610,24 @@ export class Hub {
     }
     if (include.has('children')) extras.children = this.db.all('SELECT id, state, title FROM items WHERE parent = ? ORDER BY id', id);
     if (include.has('comments')) extras.comments = this.comments(id, 0, 200);
-    if (include.has('events')) extras.events = this.db.all('SELECT seq, at, agent, type, data FROM events WHERE item = ? ORDER BY seq DESC LIMIT 100', id).map((e) => ({ ...e, at: iso(e.at), data: parseJson(e.data, null) }));
+    if (include.has('events')) extras.events = this.db.all('SELECT seq, at, agent, env, type, data FROM events WHERE item = ? ORDER BY seq DESC LIMIT 100', id).map((e) => ({ ...e, at: iso(e.at), data: parseJson(e.data, null) }));
+    extras.integration = this.integrationOf(id);
     return { status: 200, json: this.present(row, null, extras) };
+  }
+
+  /** The newest integration of an item: its line (inferred for an older one), commit, branch, agent, time; or null. */
+  private integrationOf(id: number): { line: string; commit: string | null; branch: string | null; agent: string | null; at: string | null; artifact: number } | null {
+    const a = this.db.all("SELECT id, agent, data, at FROM artifacts WHERE item = ? AND kind = 'integration' ORDER BY id DESC LIMIT 1", id)[0];
+    if (!a) return null;
+    const d = parseJson(a.data, {}) as Record<string, unknown>;
+    return {
+      line: typeof d.line === 'string' && d.line ? d.line : envFromName(a.agent as string | null),
+      commit: typeof d.commit === 'string' ? d.commit : null,
+      branch: typeof d.branch === 'string' ? d.branch : null,
+      agent: (a.agent as string | null) ?? null,
+      at: iso(a.at),
+      artifact: Number(a.id),
+    };
   }
 
   /** Reads the writable item fields from a body (create = all, patch = what is sent). */
@@ -710,6 +810,8 @@ export class Hub {
     const role = str(b.role, 'role', 20) as Role;
     if (!(ROLES as readonly string[]).includes(role)) fail(422, 'invalid', `role = ${ROLES.join(' | ')}`);
     const parentName = b.parent == null ? null : str(b.parent, 'parent', LIMITS.name, { re: NAME });
+    // The env, in this order: the body, the X-Env header, the name ("cloud-…" = cloud), else local.
+    const env = b.env == null ? (this.ctxEnv ?? envFromName(name)) : str(b.env, 'env', 32, { re: ENV_RE });
     return this.write(() => {
       let root = name;
       let depth = 0;
@@ -729,8 +831,8 @@ export class Hub {
       }
       const now = this.now();
       this.db.all(
-        `INSERT INTO agents (name, status, seen_at, first_seen, role, parent, root, depth) VALUES (?, 'registered', ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(name) DO UPDATE SET role = excluded.role, parent = excluded.parent, root = excluded.root, depth = excluded.depth, seen_at = excluded.seen_at`,
+        `INSERT INTO agents (name, status, seen_at, first_seen, role, parent, root, depth, env) VALUES (?, 'registered', ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET role = excluded.role, parent = excluded.parent, root = excluded.root, depth = excluded.depth, seen_at = excluded.seen_at, env = excluded.env`,
         name,
         now,
         now,
@@ -738,9 +840,10 @@ export class Hub {
         parentName,
         root,
         depth,
+        env,
       );
-      this.event(name, 'agent.registered', null, { role, parent: parentName, depth });
-      return { status: 200, json: { name, role, parent: parentName, root, depth, takes: QUEUE[role] } };
+      this.event(name, 'agent.registered', null, { role, parent: parentName, depth, env }, env);
+      return { status: 200, json: { name, role, parent: parentName, root, depth, env, takes: QUEUE[role] } };
     });
   }
 
@@ -943,15 +1046,18 @@ export class Hub {
     const commit = str(b.commit, 'commit', 64, { min: 7, re: /^[0-9a-f]{7,64}$/ });
     const branch = b.branch == null ? null : str(b.branch, 'branch', 200, { min: 1 });
     const notes = b.notes == null ? null : str(b.notes, 'notes', LIMITS.message);
+    // The integration line (the integration branch of one environment); default = the integrator's env.
+    const line = b.line == null ? null : str(b.line, 'line', 40, { re: SLUG_RE });
     return this.write(() => {
       const row = this.actionRow(ref, who, ['coded'], true);
       const id = Number(row.id);
       const holding = this.blockedBy(id).filter((d) => d.holds);
       if (holding.length) fail(409, 'blocked', `#${id} waits for ${holding.map((d) => `#${d.id} (${d.state})`).join(', ')}`, { blocked_by: holding });
-      const art = this.artifact(id, Number(row.rev ?? 0), 'integration', who, notes, { commit, branch }, parseJson(row.scope, []) as string[]);
+      const onLine = line ?? this.envOf(who.name) ?? envFromName(who.name);
+      const art = this.artifact(id, Number(row.rev ?? 0), 'integration', who, notes, { commit, branch, line: onLine }, parseJson(row.scope, []) as string[]);
       const updated = this.dropClaim(id, who.name, 'integrated');
-      this.event(who.name, 'item.integrated', id, { commit, branch, artifact: art });
-      return { status: 200, json: { ...this.present(updated), artifact: art } };
+      this.event(who.name, 'item.integrated', id, { commit, branch, line: onLine, artifact: art });
+      return { status: 200, json: { ...this.present(updated), artifact: art, integration: this.integrationOf(id) } };
     });
   }
 
@@ -1080,6 +1186,8 @@ export class Hub {
     if (this.claimedNow(row)) out.push(`- held by ${row.assignee} (${row.claim_role}) until ${iso(row.lease_until) ?? 'released'}`);
     const scope = parseJson(row.scope, []) as string[];
     if (scope.length) out.push(`- scope (files of the attached code): ${scope.join(', ')}`);
+    const integ = this.integrationOf(id);
+    if (integ) out.push(`- newest integration: line ${integ.line} at ${integ.commit ?? '?'}${integ.branch ? ` (${integ.branch})` : ''} — another line does not have this code until it merges line ${integ.line}`);
     out.push('', '## Context', '', String(row.context || '(none given)'));
     if (row.body) out.push('', '## Description', '', String(row.body));
     if (row.parent != null) {
@@ -1099,7 +1207,7 @@ export class Hub {
       out.push('', '## History', '');
       for (const a of arts) {
         const d = parseJson(a.data, {}) as Record<string, unknown>;
-        const what = a.kind === 'code' ? `code rev ${a.rev}${d.has_patch ? ` — patch ${a.bytes} bytes: GET /v1/items/${id}/patch?rev=${a.rev}` : ''}${d.branch ? ` — branch ${d.branch} @ ${d.commit}` : ''}` : a.kind === 'integration' ? `integrated at ${d.commit}${d.branch ? ` (${d.branch})` : ''}` : `${a.kind} ${d.result ?? ''}${d.to ? ` → ${d.to}` : ''}`;
+        const what = a.kind === 'code' ? `code rev ${a.rev}${d.has_patch ? ` — patch ${a.bytes} bytes: GET /v1/items/${id}/patch?rev=${a.rev}` : ''}${d.branch ? ` — branch ${d.branch} @ ${d.commit}` : ''}` : a.kind === 'integration' ? `integrated at ${d.commit}${d.branch ? ` (${d.branch})` : ''} · line ${typeof d.line === 'string' && d.line ? d.line : envFromName(a.agent as string | null)}` : `${a.kind} ${d.result ?? ''}${d.to ? ` → ${d.to}` : ''}`;
         out.push(`- ${iso(a.at)} ${a.agent} (${a.role}): ${what} [artifact ${a.id}]`);
       }
     }
@@ -1119,12 +1227,244 @@ export class Hub {
     for (const r of this.db.all('SELECT state, COUNT(*) AS n FROM items GROUP BY state')) stages[String(r.state)] = Number(r.n);
     const queue = (role: Role) => (this.listItems(new URLSearchParams({ for: role, limit: '1', fields: 'id' })).json as { total: number }).total;
     const working = this.db
-      .all(`SELECT id, title, state, assignee, claim_role, claim_root, lease_until, scope FROM items WHERE assignee IS NOT NULL AND (lease_until IS NULL OR lease_until > ?) ORDER BY claim_role, assignee`, now)
-      .map((r) => ({ item: r.id, title: r.title, state: r.state, agent: r.assignee, role: r.claim_role, root: r.claim_root, lease_until: iso(r.lease_until), ...(r.claim_role === 'integrator' ? { scope: parseJson(r.scope, []) } : {}) }));
+      .all(
+        `SELECT i.id, i.title, i.state, i.assignee, i.claim_role, i.claim_root, i.lease_until, i.scope, COALESCE(ag.env, ${envFromNameSql('i.assignee')}) AS env
+           FROM items i LEFT JOIN agents ag ON ag.name = i.assignee
+          WHERE i.assignee IS NOT NULL AND (i.lease_until IS NULL OR i.lease_until > ?) ORDER BY i.claim_role, i.assignee`,
+        now,
+      )
+      .map((r) => ({ item: r.id, title: r.title, state: r.state, agent: r.assignee, env: r.env, role: r.claim_role, root: r.claim_root, lease_until: iso(r.lease_until), ...(r.claim_role === 'integrator' ? { scope: parseJson(r.scope, []) } : {}) }));
     const agents = this.db
-      .all('SELECT name, role, parent, root, depth, status, seen_at FROM agents WHERE role IS NOT NULL AND seen_at > ? ORDER BY role, root, depth, name', now - 3600_000)
+      .all(`SELECT name, role, parent, root, depth, ${AGENT_ENV_SQL} AS env, status, seen_at FROM agents WHERE role IS NOT NULL AND seen_at > ? ORDER BY role, root, depth, name`, now - 3600_000)
       .map((a) => ({ ...a, seen_at: iso(a.seen_at) }));
-    return { status: 200, json: { stages, queues: { coding: queue('coding'), integrator: queue('integrator'), test: queue('test') }, working, agents } };
+    // Per environment: agents active in the last 15 minutes and the items their agents hold now.
+    const envs = new Map<string, { env: string; active: number; holding: number }>();
+    const slot = (env: string) => envs.get(env) ?? envs.set(env, { env, active: 0, holding: 0 }).get(env)!;
+    for (const r of this.db.all(`SELECT ${AGENT_ENV_SQL} AS env, COUNT(*) AS n FROM agents WHERE seen_at > ? GROUP BY 1`, now - ACTIVE_MS)) slot(String(r.env)).active = Number(r.n);
+    for (const w of working) slot(String(w.env)).holding++;
+    const envList = [...envs.values()].sort((x, y) => x.env.localeCompare(y.env)).slice(0, ENV_LIST);
+    return { status: 200, json: { stages, queues: { coding: queue('coding'), integrator: queue('integrator'), test: queue('test') }, working, agents, envs: envList } };
+  }
+
+  // ── Environments: presence, sequences, lines ─────────────────────────────────────────────────────
+
+  /** Who is online in which environment, and what each environment holds now. */
+  private presence(): HubResponse {
+    const now = this.now();
+    type Env = { env: string; agents: Record<Role, number>; active: number; last_seen: number | null; holding: unknown[]; locks: unknown[]; line: unknown };
+    const envs = new Map<string, Env>();
+    const slot = (env: string): Env => envs.get(env) ?? envs.set(env, { env, agents: { coding: 0, integrator: 0, test: 0 }, active: 0, last_seen: null, holding: [], locks: [], line: null }).get(env)!;
+    // Environments with an agent seen in the last 7 days.
+    for (const a of this.db.all(`SELECT role, ${AGENT_ENV_SQL} AS env, seen_at FROM agents WHERE seen_at > ? ORDER BY seen_at DESC LIMIT 2000`, now - 7 * 24 * 3600_000)) {
+      const e = slot(String(a.env));
+      const seen = Number(a.seen_at);
+      if (e.last_seen === null || seen > e.last_seen) e.last_seen = seen;
+      if (seen > now - ACTIVE_MS) {
+        e.active++;
+        if (a.role && (ROLES as readonly string[]).includes(String(a.role))) e.agents[a.role as Role]++;
+      }
+    }
+    const held = this.db.all(
+      `SELECT i.id, i.title, i.claim_role, i.assignee, i.lease_until, COALESCE(ag.env, ${envFromNameSql('i.assignee')}) AS env
+         FROM items i LEFT JOIN agents ag ON ag.name = i.assignee
+        WHERE i.assignee IS NOT NULL AND (i.lease_until IS NULL OR i.lease_until > ?) ORDER BY i.id LIMIT 2000`,
+      now,
+    );
+    for (const h of held) {
+      const e = slot(String(h.env));
+      if (e.holding.length < ENV_LIST) e.holding.push({ item: h.id, title: h.title, role: h.claim_role, agent: h.assignee, lease_until: iso(h.lease_until) });
+    }
+    const locks = this.db.all(
+      `SELECT l.name, l.holder, l.until, l.note, COALESCE(ag.env, ${envFromNameSql('l.holder')}) AS env FROM locks l LEFT JOIN agents ag ON ag.name = l.holder WHERE l.until > ? ORDER BY l.name LIMIT 2000`,
+      now,
+    );
+    for (const l of locks) {
+      const e = slot(String(l.env));
+      if (e.locks.length < ENV_LIST) e.locks.push({ name: l.name, holder: l.holder, until: iso(l.until), note: l.note ?? null });
+    }
+    // The line of an environment: the line with its name, else the line it updated last.
+    const lines = this.db.all(`SELECT name, branch, head, remote, env, updated_by, updated_at FROM lines ORDER BY updated_at DESC LIMIT ${ENV_LIST}`);
+    for (const e of envs.values()) {
+      const l = lines.find((x) => x.name === e.env) ?? lines.find((x) => x.env === e.env);
+      if (l) e.line = { name: l.name, branch: l.branch, head: l.head, remote: !!l.remote, updated_by: l.updated_by, updated_at: iso(l.updated_at) };
+    }
+    const list = [...envs.values()].sort((x, y) => x.env.localeCompare(y.env)).slice(0, ENV_LIST).map((e) => ({ ...e, last_seen: iso(e.last_seen) }));
+    return { status: 200, json: { now: iso(now), envs: list } };
+  }
+
+  private seqName(raw: string) {
+    return str(raw, 'name', 40, { min: 1, re: SLUG_RE });
+  }
+
+  /** Every sequence: its last value, who took it, and its last 10 allocations. */
+  private listSeqs(): HubResponse {
+    const rows = this.db.all(`SELECT name, value, holder, env, at FROM seqs ORDER BY name LIMIT ${ENV_LIST}`);
+    const seqs = rows.map((s) => ({
+      name: s.name,
+      value: Number(s.value),
+      by: s.holder ?? null,
+      env: s.env ?? null,
+      at: iso(s.at),
+      allocations: this.db
+        .all('SELECT value, holder, env, note, at FROM seq_allocs WHERE name = ? ORDER BY value DESC LIMIT 10', s.name)
+        .map((a) => ({ value: Number(a.value), by: a.holder ?? null, env: a.env ?? null, note: a.note ?? null, at: iso(a.at) })),
+    }));
+    return { status: 200, json: { seqs } };
+  }
+
+  /** Hands out the next number of a sequence: max(last + 1, at_least), once, in one transaction. */
+  private nextSeq(req: HubRequest, raw: string): HubResponse {
+    const agent = this.needAgent(req);
+    const name = this.seqName(raw);
+    const b = body(req.body);
+    const atLeast = b.at_least == null ? 0 : int(b.at_least, 'at_least', 0, 1_000_000_000);
+    const note = b.note == null ? null : str(b.note, 'note', 500);
+    return this.write(() => {
+      const cur = this.db.all('SELECT value FROM seqs WHERE name = ?', name)[0];
+      const value = Math.max((cur ? Number(cur.value) : 0) + 1, atLeast);
+      if (value > 1_000_000_000) fail(409, 'seq_exhausted', `${name} is at its end`);
+      const env = this.envOf(agent) ?? envFromName(agent);
+      const now = this.now();
+      this.db.all(
+        'INSERT INTO seqs (name, value, holder, env, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, holder = excluded.holder, env = excluded.env, at = excluded.at',
+        name,
+        value,
+        agent,
+        env,
+        now,
+      );
+      // UNIQUE (name, value): a number is never handed out twice, even if the code above were wrong.
+      this.db.all('INSERT INTO seq_allocs (name, value, holder, env, note, at) VALUES (?, ?, ?, ?, ?, ?)', name, value, agent, env, note, now);
+      this.event(agent, 'seq.next', null, { name, value });
+      return { status: 200, json: { name, value, by: agent, env, at: iso(now) } };
+    });
+  }
+
+  /** Integrator: raises the floor of a sequence (the next number is value + 1). Never lowers it. */
+  private raiseSeq(req: HubRequest, raw: string): HubResponse {
+    const who = this.needRole(req, ['integrator']);
+    const name = this.seqName(raw);
+    const value = int(body(req.body).value, 'value', 0, 1_000_000_000);
+    return this.write(() => {
+      const cur = this.db.all('SELECT value FROM seqs WHERE name = ?', name)[0];
+      const have = cur ? Number(cur.value) : 0;
+      if (cur && value < have) fail(409, 'seq_lower', `${name} is at ${have}; a floor only goes up`, { value: have });
+      if (cur && value === have) return { status: 200, json: { name, value, unchanged: true } };
+      const env = this.envOf(who.name) ?? envFromName(who.name);
+      this.db.all(
+        'INSERT INTO seqs (name, value, holder, env, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, holder = excluded.holder, env = excluded.env, at = excluded.at',
+        name,
+        value,
+        who.name,
+        env,
+        this.now(),
+      );
+      this.event(who.name, 'seq.raised', null, { name, from: have, value });
+      return { status: 200, json: { name, value, by: who.name, env, at: iso(this.now()) } };
+    });
+  }
+
+  private lineName(raw: string) {
+    return str(raw, 'line', 40, { min: 1, re: SLUG_RE });
+  }
+
+  /** Every line with its branch, head and counts of the integrated / done tasks whose newest integration is on it. */
+  private listLines(): HubResponse {
+    const counts = new Map<string, { integrated: number; done: number }>();
+    for (const r of this.db.all(`SELECT line, state, COUNT(*) AS n FROM (${INTEGRATIONS_SQL}) GROUP BY line, state`)) {
+      const c = counts.get(String(r.line)) ?? counts.set(String(r.line), { integrated: 0, done: 0 }).get(String(r.line))!;
+      c[r.state === 'done' ? 'done' : 'integrated'] = Number(r.n);
+    }
+    const rows = this.db.all(`SELECT name, branch, head, remote, note, env, updated_by, updated_at FROM lines ORDER BY name LIMIT ${ENV_LIST}`);
+    const merges = (line: string) =>
+      this.db
+        .all('SELECT from_line, head, agent, at FROM line_merges WHERE id IN (SELECT MAX(id) FROM line_merges WHERE line = ? GROUP BY from_line) ORDER BY from_line', line)
+        .map((m) => ({ from: m.from_line, head: m.head, by: m.agent, at: iso(m.at) }));
+    const lines = rows.map((l) => ({
+      name: l.name,
+      registered: true,
+      branch: l.branch,
+      head: l.head,
+      remote: !!l.remote,
+      note: l.note ?? null,
+      env: l.env ?? null,
+      updated_by: l.updated_by ?? null,
+      updated_at: iso(l.updated_at),
+      tasks: counts.get(String(l.name)) ?? { integrated: 0, done: 0 },
+      merged: merges(String(l.name)),
+    }));
+    // A line that only older integrations name (nobody sent PUT /v1/lines for it yet).
+    for (const [name, tasks] of counts) {
+      if (lines.length >= ENV_LIST) break;
+      if (!rows.some((r) => r.name === name)) lines.push({ name, registered: false, branch: null, head: null, remote: false, note: null, env: null, updated_by: null, updated_at: null, tasks, merged: merges(name) });
+    }
+    return { status: 200, json: { lines } };
+  }
+
+  /** Upserts a line: the integration branch of one environment and its newest head. */
+  private putLine(req: HubRequest, raw: string): HubResponse {
+    const agent = this.needAgent(req);
+    const name = this.lineName(raw);
+    const b = body(req.body);
+    const branch = str(b.branch, 'branch', 200, { min: 1 });
+    const head = str(b.head, 'head', 64, { min: 7, re: HEX_RE });
+    if (b.remote != null && typeof b.remote !== 'boolean') fail(422, 'invalid', 'remote must be true or false', { field: 'remote' });
+    const note = b.note == null ? null : str(b.note, 'note', 500);
+    return this.write(() => {
+      const cur = this.db.all('SELECT branch, head FROM lines WHERE name = ?', name)[0];
+      const env = this.envOf(agent) ?? envFromName(agent);
+      const now = this.now();
+      this.db.all(
+        `INSERT INTO lines (name, branch, head, remote, note, env, updated_by, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET branch = excluded.branch, head = excluded.head, remote = excluded.remote, note = excluded.note, env = excluded.env,
+           updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+        name,
+        branch,
+        head,
+        b.remote === true ? 1 : 0,
+        note,
+        env,
+        agent,
+        now,
+        now,
+      );
+      if (!cur || cur.head !== head || cur.branch !== branch) this.event(agent, 'line.updated', null, { name, branch, head, from: cur?.head ?? null });
+      return { status: cur ? 200 : 201, json: { name, branch, head, remote: b.remote === true, note, env, updated_by: agent, updated_at: iso(now), created: !cur } };
+    });
+  }
+
+  /** Integrator: line <name> now holds everything line <from> had at this moment (its integrations so far). */
+  private mergeLine(req: HubRequest, raw: string): HubResponse {
+    const who = this.needRole(req, ['integrator']);
+    const name = this.lineName(raw);
+    const b = body(req.body);
+    const from = str(b.from, 'from', 40, { min: 1, re: SLUG_RE });
+    const head = str(b.head, 'head', 64, { min: 7, re: HEX_RE });
+    if (from === name) fail(422, 'invalid', 'a line does not merge itself', { field: 'from' });
+    return this.write(() => {
+      if (!this.db.all('SELECT 1 FROM lines WHERE name = ?', name).length) fail(404, 'no_line', `no line ${name}: PUT /v1/lines/${name} {branch, head} first`);
+      const upto = Number(this.db.all('SELECT COALESCE(MAX(id), 0) AS n FROM artifacts')[0]!.n);
+      const env = this.envOf(who.name) ?? envFromName(who.name);
+      const now = this.now();
+      this.db.all('INSERT INTO line_merges (line, from_line, head, upto_art, agent, env, at) VALUES (?, ?, ?, ?, ?, ?, ?)', name, from, head, upto, who.name, env, now);
+      this.db.all('UPDATE lines SET head = ?, updated_by = ?, updated_at = ? WHERE name = ?', head, who.name, now, name);
+      this.event(who.name, 'line.merged', null, { name, from, head });
+      return { status: 200, json: { line: name, from, head, by: who.name, env, at: iso(now), missing: this.missingCount(name) } };
+    });
+  }
+
+  private missingWhere = `g.line <> ? AND g.art > COALESCE((SELECT MAX(m.upto_art) FROM line_merges m WHERE m.line = ? AND m.from_line = g.line), 0)`;
+
+  private missingCount(line: string): number {
+    return Number(this.db.all(`SELECT COUNT(*) AS n FROM (${INTEGRATIONS_SQL}) g WHERE ${this.missingWhere}`, line, line)[0]!.n);
+  }
+
+  /** The integrated / done tasks whose newest integration is on another line and came after that line's last merge into <name>. */
+  private missingOn(raw: string): HubResponse {
+    const name = this.lineName(raw);
+    const rows = this.db.all(`SELECT g.item, g.title, g.state, g.line, g.commit_sha, g.at FROM (${INTEGRATIONS_SQL}) g WHERE ${this.missingWhere} ORDER BY g.art LIMIT ${ENV_LIST}`, name, name);
+    const missing = rows.map((r) => ({ item: r.item, title: r.title, state: r.state, line: r.line, commit: r.commit_sha ?? null, at: iso(r.at) }));
+    return { status: 200, json: { line: name, missing, count: this.missingCount(name) } };
   }
 
   // ── Comments ─────────────────────────────────────────────────────────────────────────────────────
@@ -1323,9 +1663,16 @@ export class Hub {
     const types = (q.get('type') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     if (types.length) { where.push(`(${types.map(() => `type LIKE ?`).join(' OR ')})`); p.push(...types.map((t) => t.replace(/\*$/, '%'))); }
     if (q.get('not_agent')) { where.push('(agent IS NULL OR agent <> ?)'); p.push(q.get('not_agent')); }
-    const rows = this.db.all(`SELECT seq, at, agent, type, item, data FROM events WHERE ${where.join(' AND ')} ORDER BY seq LIMIT ?`, ...p, limit);
+    // The env of an event row; an older row (no env) is read as the env its agent's name implies.
+    const envCol = `COALESCE(env, CASE WHEN agent IS NULL THEN NULL ELSE ${envFromNameSql('agent')} END)`;
+    const envs = (name: string) => q.getAll(name).flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean).map((v) => str(v, name, 32, { re: ENV_RE }));
+    const only = envs('env');
+    if (only.length) { where.push(`${envCol} IN (${only.map(() => '?').join(',')})`); p.push(...only); }
+    const not = envs('not_env');
+    if (not.length) { where.push(`(${envCol} IS NULL OR ${envCol} NOT IN (${not.map(() => '?').join(',')}))`); p.push(...not); }
+    const rows = this.db.all(`SELECT seq, at, agent, ${envCol} AS env, type, item, data FROM events WHERE ${where.join(' AND ')} ORDER BY seq LIMIT ?`, ...p, limit);
     const head = Number(this.db.all('SELECT COALESCE(MAX(seq), 0) AS s FROM events')[0]!.s);
-    const events = rows.map((e) => ({ seq: e.seq, at: iso(e.at), agent: e.agent, type: e.type, item: e.item, data: parseJson(e.data, null) }));
+    const events = rows.map((e) => ({ seq: e.seq, at: iso(e.at), agent: e.agent, env: e.env ?? null, type: e.type, item: e.item, data: parseJson(e.data, null) }));
     const last = events[events.length - 1];
     const next = last ? Number(last.seq) : Math.max(since, Math.min(head, since));
     return { status: 200, json: { events, next, head } };
@@ -1339,8 +1686,20 @@ export class Hub {
     const to = b.to === '*' ? '*' : str(b.to, 'to', LIMITS.name, { re: NAME });
     const text = str(b.body, 'body', LIMITS.message, { min: 1 });
     const data = 'data' in b ? dataOf(b.data) : null;
+    // env:<env> = one copy for every registered agent of that environment (seen in the last 30 days, ≤ 200), so each
+    // recipient reads, and marks read, its own copy. The sender gets none.
+    const toEnv = to.startsWith('env:') ? str(to.slice(4), 'to', 32, { re: ENV_RE }) : null;
     return this.write(() => {
       const item = b.item == null ? null : Number(this.find(String(b.item)).id);
+      if (toEnv) {
+        const recipients = this.db
+          .all(`SELECT name FROM agents WHERE role IS NOT NULL AND ${AGENT_ENV_SQL} = ? AND name <> ? AND seen_at > ? ORDER BY name LIMIT ${ENV_LIST}`, toEnv, agent, this.now() - 30 * 24 * 3600_000)
+          .map((r) => String(r.name));
+        if (!recipients.length) fail(422, 'no_recipients', `no registered agent of the environment ${toEnv} was seen in the last 30 days`, { field: 'to' });
+        const ids = recipients.map((r) => Number(this.db.all('INSERT INTO messages (at, sender, recipient, item, body, data, via) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id', this.now(), agent, r, item, text, data == null ? null : JSON.stringify(data), to)[0]!.id));
+        this.event(agent, 'message.sent', item, { ids: ids.length, to });
+        return { status: 201, json: { ids, to, recipients } };
+      }
       const row = this.db.all('INSERT INTO messages (at, sender, recipient, item, body, data) VALUES (?, ?, ?, ?, ?, ?) RETURNING id', this.now(), agent, to, item, text, data == null ? null : JSON.stringify(data))[0]!;
       this.event(agent, 'message.sent', item, { id: row.id, to });
       return { status: 201, json: { id: row.id, to } };
@@ -1357,7 +1716,7 @@ export class Hub {
     if (truthy(q.get('unread'))) where.push("(read_at IS NULL AND recipient <> '*')");
     if (q.get('from')) { where.push('sender = ?'); p.push(q.get('from')); }
     const limit = q.get('limit') ? int(q.get('limit'), 'limit', 1, LIMITS.list) : 100;
-    const rows = this.db.all(`SELECT id, at, sender, recipient, item, body, data, read_at FROM messages WHERE ${where.join(' AND ')} ORDER BY id LIMIT ?`, ...p, limit);
+    const rows = this.db.all(`SELECT id, at, sender, recipient, via, item, body, data, read_at FROM messages WHERE ${where.join(' AND ')} ORDER BY id LIMIT ?`, ...p, limit);
     return { status: 200, json: { messages: rows.map((m) => ({ ...m, at: iso(m.at), read_at: iso(m.read_at), data: parseJson(m.data, null) })) } };
   }
 
@@ -1479,27 +1838,36 @@ export class Hub {
     const b = body(req.body);
     const status = 'status' in b ? str(b.status, 'status', 40) : 'working';
     const doing = 'doing' in b ? str(b.doing, 'doing', 500) : null;
+    // An env in the body (or X-Env) changes the agent's env; else it keeps the one it has.
+    const given = b.env == null ? this.ctxEnv : str(b.env, 'env', 32, { re: ENV_RE });
     return this.write(() => {
       const item = b.item == null ? null : Number(this.find(String(b.item)).id);
       const now = this.now();
       const fresh = !this.db.all('SELECT 1 FROM agents WHERE name = ?', agent).length;
       this.db.all(
-        'INSERT INTO agents (name, status, doing, item, seen_at, first_seen) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET status = excluded.status, doing = excluded.doing, item = excluded.item, seen_at = excluded.seen_at',
+        `INSERT INTO agents (name, status, doing, item, seen_at, first_seen, env) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET status = excluded.status, doing = excluded.doing, item = excluded.item, seen_at = excluded.seen_at, env = COALESCE(?, agents.env)`,
         agent,
         status,
         doing,
         item,
         now,
         now,
+        given ?? envFromName(agent),
+        given,
       );
-      if (fresh) this.event(agent, 'agent.joined', item, { status, doing });
-      return { status: 200, json: { name: agent, seen_at: iso(now) } };
+      const env = this.envOf(agent);
+      if (fresh) this.event(agent, 'agent.joined', item, { status, doing, env });
+      return { status: 200, json: { name: agent, env, seen_at: iso(now) } };
     });
   }
 
   private listAgents(q: URLSearchParams): HubResponse {
     const alive = q.get('alive_s') ? int(q.get('alive_s'), 'alive_s', 1, 30 * 24 * 3600) : 900;
-    const rows = this.db.all('SELECT name, role, parent, root, depth, status, doing, item, seen_at, first_seen FROM agents WHERE seen_at > ? ORDER BY seen_at DESC', this.now() - alive * 1000);
+    const where = ['seen_at > ?'];
+    const p: unknown[] = [this.now() - alive * 1000];
+    if (q.get('env')) { where.push(`${AGENT_ENV_SQL} = ?`); p.push(str(q.get('env'), 'env', 32, { re: ENV_RE })); }
+    const rows = this.db.all(`SELECT name, role, ${AGENT_ENV_SQL} AS env, parent, root, depth, status, doing, item, seen_at, first_seen FROM agents WHERE ${where.join(' AND ')} ORDER BY seen_at DESC LIMIT ${LIMITS.list}`, ...p);
     return { status: 200, json: { agents: rows.map((r) => ({ ...r, seen_at: iso(r.seen_at), first_seen: iso(r.first_seen) })) } };
   }
 
