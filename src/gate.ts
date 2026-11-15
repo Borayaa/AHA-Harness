@@ -15,6 +15,8 @@ export interface Env {
 }
 
 const AGENT = /^[A-Za-z0-9._:@/-]{1,64}$/;
+/** X-Env: the caller's environment (local, cloud, …). */
+const ENV = /^[a-z0-9-]{1,32}$/;
 const SPACE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MAX_BODY = 4 * 1024 * 1024;
 
@@ -94,6 +96,8 @@ export async function gate(request: Request, env: Env): Promise<Response> {
 
   const agent = request.headers.get('x-agent');
   if (agent !== null && !AGENT.test(agent)) return reply(400, { error: 'bad_agent', message: 'X-Agent = 1-64 of A-Z a-z 0-9 . _ : @ / -' });
+  const envName = request.headers.get('x-env');
+  if (envName !== null && !ENV.test(envName)) return reply(400, { error: 'bad_env', message: 'X-Env = 1-32 of a-z 0-9 -' });
   const call = (space: string, method: string, path: string, body?: unknown): Promise<Response> => {
     const h = new Headers({ 'x-hub-space': space });
     if (agent) h.set('x-hub-agent', agent);
@@ -159,6 +163,7 @@ export async function gate(request: Request, env: Env): Promise<Response> {
 
   const headers = new Headers({ 'x-hub-space': space });
   if (agent) headers.set('x-hub-agent', agent);
+  if (envName) headers.set('x-hub-env', envName);
   const idem = request.headers.get('idempotency-key');
   if (idem) headers.set('idempotency-key', idem);
   const stub = env.HUB.get(env.HUB.idFromName(space) as never);
