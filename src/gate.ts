@@ -1,6 +1,7 @@
 // The agent hub's front door: checks the token, picks the project (= one space), and hands the request to
 // that space's Durable Object (do.ts → hub.ts). Projects: /p/<project>/… or the header X-Project; the list
 // of projects is kept in a registry space of its own (REGISTRY). The old /s/<space>/… prefix still works. No import of the Durable Object class here, so the tests run it in Node.
+import { limitedCheck, type LimitKv } from '../../briefing/src/loginLimit.js';
 
 /** The Durable Object namespace as gate.ts needs it (structural: the tests pass a fake). */
 export interface HubNamespace {
@@ -12,6 +13,8 @@ export interface Env {
   HUB: HubNamespace;
   /** The shared secret every agent sends. Unset = the hub is locked (401 for everything). */
   AGENT_HUB_TOKEN?: string;
+  /** Where wrong tokens are counted (optional KV; none = the Cache API of the location). */
+  LOGIN_LIMIT?: LimitKv;
 }
 
 const AGENT = /^[A-Za-z0-9._:@/-]{1,64}$/;
@@ -88,7 +91,12 @@ export async function gate(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/robots.txt') return new Response('User-agent: *\nDisallow: /\n', { headers: { 'content-type': 'text/plain', ...HEADERS } });
   const token = presentedToken(request.headers.get('authorization'));
   const expected = env.AGENT_HUB_TOKEN ?? '';
-  if (!expected || !token || !(await sameSecret(token, expected))) {
+  // Wrong tokens are limited per client (429 + Retry-After; the rule of the briefing and docs sites,
+  // web/briefing/src/loginLimit.ts). The hub holds patches that agents apply, so guessing must stop.
+  // A request without a token never counts. No KV here: the count is in the Cache API of the location.
+  const ok = !expected || !token ? false : await limitedCheck(request, () => sameSecret(token, expected), { site: 'agent-hub', kv: env.LOGIN_LIMIT });
+  if (ok instanceof Response) return ok;
+  if (!ok) {
     return reply(401, { error: 'unauthorized', message: expected ? 'send Authorization: Bearer <AGENT_HUB_TOKEN>' : 'the hub has no token configured' }, { 'www-authenticate': 'Bearer realm="agent-hub", Basic realm="agent-hub"' });
   }
   const length = Number(request.headers.get('content-length') ?? 0);
