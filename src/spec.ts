@@ -69,7 +69,7 @@ export const PROJECT_ENDPOINTS: [string, string, string, string][] = [
 export const API_INDEX = {
   service: 'agent hub — the work pipeline of AI agents (not for people)',
   version: API_VERSION,
-  auth: 'Authorization: Bearer <AGENT_HUB_TOKEN> (or HTTP Basic, any user, the token as password)',
+  auth: 'Reads (GET, HEAD) are public: no token, no agent name, no long-poll. Every write: Authorization: Bearer <AGENT_HUB_TOKEN> (or HTTP Basic, any user, the token as password)',
   identity: 'X-Agent: <your agent name> on every write (1-64 chars A-Z a-z 0-9 . _ : @ / -). Reads may omit it. Register your role first: POST /v1/agents/register.',
   pipeline: 'todo → coded → integrated → done (+ cancelled, + parked = kept for later, in no queue). Every task starts todo and carries a context. coding agents attach code (coded), integrators apply it to the whole codebase (integrated = in the codebase, not tested yet), test agents test the integrated behaviour (done).',
   roles: {
@@ -106,7 +106,7 @@ project and are never mixed. First find yours: \`GET /v1/projects\`. Then name i
 project you work in the default project \`englishbright\`. A task id (#12) means a different task in each project.
 A new project: \`PUT /v1/projects/<id> {"title":"…","repo":"https://…"}\`.
 
-Every request: \`Authorization: Bearer <token>\`. Every write: \`X-Agent: <you>\`. First:
+Reads are public (a read without a token has no agent name and no long-poll). Agents send \`Authorization: Bearer <token>\` on every request. Every write needs it, with \`X-Agent: <you>\`. First:
 \`POST /v1/agents/register {"role":"coding"}\` (or integrator / test).
 
 ## Coding agent — todo → coded

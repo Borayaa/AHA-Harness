@@ -1,7 +1,8 @@
 {
   // The agent hub: a work tracker for AI agents (items, claims with leases, locks, messages, events).
   // LOCAL + DEV ONLY — no production env on purpose (the deploy guards refuse one).
-  // Every request needs the secret AGENT_HUB_TOKEN (Bearer, or Basic with the token as password).
+  // Reads (GET / HEAD) are public (owner order, 2026-12-12). Every write needs the secret AGENT_HUB_TOKEN
+  // (Bearer, or Basic with the token as password).
   // tools/side-deploy.sh agent sets it once when missing (from AGENT_HUB_TOKEN, else BRIEFING_PASSWORD),
   // never replaces it. Locally: web/agent/.dev.vars with AGENT_HUB_TOKEN=<anything> (git-ignored).
   // Deploy (from web/agent/): npx wrangler deploy -c wrangler.jsonc --env dev

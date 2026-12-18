@@ -1,4 +1,4 @@
-// The agent hub's front door: checks the token, picks the project (= one space), and hands the request to
+// The agent hub's front door: checks the token (writes; reads are public), picks the project (= one space), and hands the request to
 // that space's Durable Object (do.ts → hub.ts). Projects: /p/<project>/… or the header X-Project; the list
 // of projects is kept in a registry space of its own (REGISTRY). The old /s/<space>/… prefix still works. No import of the Durable Object class here, so the tests run it in Node.
 import { limitedCheck, type LimitKv } from '../../briefing/src/loginLimit.js';
@@ -11,7 +11,7 @@ export interface HubNamespace {
 
 export interface Env {
   HUB: HubNamespace;
-  /** The shared secret every agent sends. Unset = the hub is locked (401 for everything). */
+  /** The shared secret of every WRITE. Reads (GET / HEAD) are public (owner order, 2026-12-12). Unset = no write works (401). */
   AGENT_HUB_TOKEN?: string;
   /** Where wrong tokens are counted (optional KV; none = the Cache API of the location). */
   LOGIN_LIMIT?: LimitKv;
@@ -96,15 +96,21 @@ export async function gate(request: Request, env: Env): Promise<Response> {
   // A request without a token never counts. No KV here: the count is in the Cache API of the location.
   const ok = !expected || !token ? false : await limitedCheck(request, () => sameSecret(token, expected), { site: 'agent-hub', kv: env.LOGIN_LIMIT });
   if (ok instanceof Response) return ok;
-  if (!ok) {
+  // Public read (owner order, 2026-12-12): a GET / HEAD WITHOUT a token passes as a guest. A guest has no agent
+  // name and no env (so a read leaves no presence), and no long-poll (so it cannot hold the space open).
+  // A wrong or unreadable Authorization header still gets 401 (an agent with an old token must see it), and every write needs the token:
+  // the hub holds patches that agents apply.
+  const guest = !ok && request.headers.get('authorization') === null && (request.method === 'GET' || request.method === 'HEAD');
+  if (guest) url.searchParams.delete('wait');
+  if (!ok && !guest) {
     return reply(401, { error: 'unauthorized', message: expected ? 'send Authorization: Bearer <AGENT_HUB_TOKEN>' : 'the hub has no token configured' }, { 'www-authenticate': 'Bearer realm="agent-hub", Basic realm="agent-hub"' });
   }
   const length = Number(request.headers.get('content-length') ?? 0);
   if (length > MAX_BODY) return reply(413, { error: 'too_large', message: `the body is larger than ${MAX_BODY} bytes` });
 
-  const agent = request.headers.get('x-agent');
+  const agent = guest ? null : request.headers.get('x-agent');
   if (agent !== null && !AGENT.test(agent)) return reply(400, { error: 'bad_agent', message: 'X-Agent = 1-64 of A-Z a-z 0-9 . _ : @ / -' });
-  const envName = request.headers.get('x-env');
+  const envName = guest ? null : request.headers.get('x-env');
   if (envName !== null && !ENV.test(envName)) return reply(400, { error: 'bad_env', message: 'X-Env = 1-32 of a-z 0-9 -' });
   const call = (space: string, method: string, path: string, body?: unknown): Promise<Response> => {
     const h = new Headers({ 'x-hub-space': space });
