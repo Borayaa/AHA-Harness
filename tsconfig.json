@@ -1,11 +1,11 @@
 {
-  // The agent hub Worker. Typecheck: npx tsc -p web/agent (run by web/dashboard/test/agent-hub.test.ts).
+  // The agent hub Worker. Typecheck: npx tsc -p . (run by test/agent-hub.test.ts).
   "compilerOptions": {
     "target": "ES2022",
     "module": "ES2022",
     "moduleResolution": "Bundler",
     "lib": ["ES2022"],
-    "typeRoots": ["../../server/node_modules/@cloudflare"],
+    "typeRoots": ["./node_modules/@cloudflare"],
     "types": ["workers-types"],
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -14,5 +14,5 @@
     "verbatimModuleSyntax": true,
     "isolatedModules": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts", "vendor/**/*.ts"]
 }

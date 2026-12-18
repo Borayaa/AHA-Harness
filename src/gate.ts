@@ -1,7 +1,7 @@
 // The agent hub's front door: checks the token (writes; reads are public), picks the project (= one space), and hands the request to
 // that space's Durable Object (do.ts → hub.ts). Projects: /p/<project>/… or the header X-Project; the list
 // of projects is kept in a registry space of its own (REGISTRY). The old /s/<space>/… prefix still works. No import of the Durable Object class here, so the tests run it in Node.
-import { limitedCheck, type LimitKv } from '../../briefing/src/loginLimit.js';
+import { limitedCheck, type LimitKv } from '../vendor/loginLimit.js';
 
 /** The Durable Object namespace as gate.ts needs it (structural: the tests pass a fake). */
 export interface HubNamespace {

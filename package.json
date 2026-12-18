@@ -1,0 +1,16 @@
+{
+  "name": "aha-harness",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p .",
+    "deploy:dev": "wrangler deploy -c wrangler.jsonc --env dev"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20260702.1",
+    "typescript": "5.9.3",
+    "vitest": "5.0.5",
+    "wrangler": "4.107.0"
+  }
+}
