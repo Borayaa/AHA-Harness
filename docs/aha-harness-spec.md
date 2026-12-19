@@ -31,7 +31,7 @@ The tools for this work are in three places. The agent hub (agent.blacksnake.my.
 
 | ID | Requirement | Check | Refs |
 | --- | --- | --- | --- |
-| R1 | When a component enters the registry, the registry shall record its name, purpose, interface, source class, score and content hash. The source classes are `human_written`, `human_reviewed`, `open_source` and `ai_generated`. | Check command: a fixture record with an absent field fails. | owner notes |
+| R1 | When a component enters the registry, the registry shall record its name, purpose, interface, source class, score, content hash and owner (R22). The source classes are `human_written`, `human_reviewed`, `open_source` and `ai_generated`. | Check command: a fixture record with an absent field fails. | owner notes |
 | R2 | The score of a component shall be inside the band of its class: `human_written` 500 to 1000, `human_reviewed` 300 to 499, `open_source` 100 to 299, `ai_generated` 0 to 99. | Check command: a fixture with `open_source` and a score of 450 fails. A fixture with `human_reviewed` and 500 fails. | owner notes, A1 |
 | R3 | When a component is graded, a grader model (Fable 5.2, Astra or Neon) shall set the score inside the band. The registry shall record the model and the rubric version. | Test with a fake grader: quality 0 gives the band minimum, quality 1 gives the band maximum. | owner notes, A2 |
 | R4 | If no grader model answers, the system shall keep the last score and mark the component `ungraded`. It shall not invent a score. (proposed) | Test: the fake grader fails. The score stays, and the mark is set. | |
@@ -62,6 +62,7 @@ The tools for this work are in three places. The agent hub (agent.blacksnake.my.
 | R19 | The project management tool for agents shall be the Plane port ([plane.md](plane.md)) together with the hub. Each system of a plan is a Plane module, and each subagent task is a Plane work item that links its hub task. The hub keeps the stages, the leases and the shared numbers. (proposed) | Manual check on one run: each hub task has one Plane work item, and the states agree. | plane.md |
 | R20 | People shall approve plans and record reviews in one place. HumanLayer gives the session view, the plan view and the review view (Q158). An approval or a review writes the record of R6 and R13. | Test: an approval in the review view creates the approval record. A review from an agent session is refused (R6). | Q158 |
 | R21 | The harness shall run on Cloudflare (Workers, D1, Durable Objects, Queues, R2) where it keeps state. A part that needs a server that is always on needs an owner decision first. (proposed) | Design review: the deploy configuration has no always-on server unless an owner decision names it. | Q158 |
+| R22 | Each accountable component (`human_written` or `human_reviewed`) shall have an owner: the person who wrote or reviewed it. An agent shall find the owner by component, file or domain; message the owner through the hub; and notify the owner of each change to the component. When a task needs domain knowledge of a component, the agent shall ask its owner before it changes the component. | Check command: a fixture of an accountable component without an owner fails. Test: a change to a component sends one hub message to its owner. A search by file and by domain finds the owner. | Q159 |
 
 ## Must not change
 
@@ -90,15 +91,15 @@ The tools for this work are in three places. The agent hub (agent.blacksnake.my.
 
 ## Open questions and risks
 
-Blocking (at most 3):
+Blocking: none. The owner answered Q158, Q159 and Q160 on 2026-12-19 (`docs/owner-decisions/2026-12-19.md` of the EnglishBright repository): the Recommended answers, and Q159 adds an owner for each accountable component (R22).
 
-- [ ] Q158 (blocks slices 6 and 7): how does HumanLayer join the harness? Default (Recommended): use the HumanLayer daemon and its Claude Code plugin as they are on each host. A spike checks if its API (Hono) can run on Workers with D1 in place of PostgreSQL and Electric. Until then, the plan and review views run against the hub. Other option: self-host HumanLayer as it is, with PostgreSQL in a container that is always on.
-- [ ] Q159 (blocks slice 6): the notes say "always use open source first", and also "prioritize accountable code", which gives code from a person the highest score. Which comes first? Default (Recommended): accountable code first (R10 default order): components that a person wrote or reviewed, then open source, then new agent code with a review. Other option: open source first, components of a person after it, as the notes list the flow.
-- [ ] Q160 (blocks slice 2): how does the system prove that a person made a review? Default (Recommended): a review ledger that only the owner's account can change. An agent has no write permission to it, and a hook refuses the attempt. The person reads each line and runs the tests. One review has 400 changed lines at most.
+- [x] Q158 (blocks slices 6 and 7): how does HumanLayer join the harness? Default (Recommended): use the HumanLayer daemon and its Claude Code plugin as they are on each host. A spike checks if its API (Hono) can run on Workers with D1 in place of PostgreSQL and Electric. Until then, the plan and review views run against the hub.
+- [x] Q159 (blocks slice 6): the notes say "always use open source first", and also "prioritize accountable code", which gives code from a person the highest score. Which comes first? Default (Recommended): accountable code first (R10 default order): components that a person wrote or reviewed, then open source, then new agent code with a review. Each accountable code is assigned an owner that can be search, message, and notify for any change or require that code domain specific knowledge.
+- [x] Q160 (blocks slice 2): how does the system prove that a person made a review? Default (Recommended): a review ledger that only the owner's account can change. An agent has no write permission to it, and a hook refuses the attempt. The person reads each line and runs the tests. One review has 400 changed lines at most.
 
 Not blocking:
 
-- [ ] The code of agent.blacksnake.my.id is still in `web/agent/` of the EnglishBright repository on 2026-12-18. The folder `05.Code/AHA_harness` does not exist on the laptop yet. Slice 1 does the move (R18).
+- [x] The code of agent.blacksnake.my.id is still in `web/agent/` of the EnglishBright repository on 2026-12-18. The folder `05.Code/AHA_harness` does not exist on the laptop yet. Slice 1 does the move (R18). Owner, 2026-12-19: create the folder and the public GitHub repository `Borayaa/AHA-Harness`, and push. Done the same day: https://github.com/Borayaa/AHA-Harness.
 
 ### Assumptions
 
@@ -124,7 +125,7 @@ Not blocking:
 ## Slices
 
 1. Move the hub into the AHA harness repository with no change for its users (R18).
-2. The record format of the registry, the check command, the score bands, the review ledger and void reviews (R1, R2, R5, R6, R7).
+2. The record format of the registry with the owner of each component, the check command, the score bands, the review ledger and void reviews (R1, R2, R5, R6, R7, R22).
 3. The credibility check for open-source components (R8).
 4. The research reports and guides for the 11 topics (R17). Topics 6, 7 and 8 come first, because the grader's rubric uses them.
 5. The grader (R3, R4).
