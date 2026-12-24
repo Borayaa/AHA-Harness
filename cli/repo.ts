@@ -4,7 +4,7 @@
 //   aha/ledger-key.json              the public key of the server
 //   aha/ledger-head.json             the signed end of the ledger
 //   aha.json                         {"project": "<hub project>"}
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { asText, contentHash, isObj, safePath, type Card } from '../src/aha/canon.ts';
 import { checkForm, checkRegistry, ID_RE, type ComponentRecord, type Problem } from '../src/aha/component.ts';
@@ -126,6 +126,14 @@ export class Repo {
 
   key(): PublicKey | undefined {
     return this.json('aha/ledger-key.json') as PublicKey | undefined;
+  }
+
+  /** Writes the ledger of the server over the ledger in git: nothing else stays there. */
+  replaceLedger(key: PublicKey, records: { seq: number }[], head: unknown): void {
+    rmSync(join(this.root, 'aha/ledger'), { recursive: true, force: true });
+    this.write('aha/ledger-key.json', key);
+    for (const r of records) this.write(`aha/ledger/${String(r.seq).padStart(6, '0')}.json`, r);
+    if (head) this.write('aha/ledger-head.json', head);
   }
 
   async ledger(project?: string): Promise<{ good: LedgerRecord[]; problems: LedgerProblem[] }> {

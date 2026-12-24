@@ -66,6 +66,22 @@ export const PROJECT_ENDPOINTS: [string, string, string, string][] = [
   ['PUT', '/v1/projects/{id}', 'Make or change a project (id = a-z 0-9 -, ≤ 40).', '{title, description?, repo? (https://…), archived?}'],
 ];
 
+/**
+ * The AHA endpoints (src/aha): plans, the build gate, the registry and the ledger. Under a project like all others.
+ * They are additive (2026-12-24): no answer of an older endpoint changed. Only a signed-in person decides, in the app
+ * at /app/ or with the command `aha`; the hub password cannot.
+ */
+export const AHA_ENDPOINTS: [string, string, string, string][] = [
+  ['PUT', '/v1/aha/registry', 'Send the registry records from git (the command aha does it for you). The server checks them against its ledger.', '{components: [record, …]}'],
+  ['GET', '/v1/aha/components', 'Who answers for what: find components and their owners.', 'id · file=<path> · domain · q → {components: [{…record, valid, message_to}]}'],
+  ['POST', '/v1/aha/plans', 'Submit a plan. The server runs the plan check; a plan that fails does not reach the person (422 check_failed).', '{bundle: {plan, spec, notes}, components?, note?} → {id, version, hash, state}'],
+  ['GET', '/v1/aha/plans', 'The plans of the project, the newest version of each.', ''],
+  ['GET', '/v1/aha/plans/{id}', 'The state of a plan and the message of the person. Long-poll with wait.', 'version · wait≤25 · full=1 (everything that the person sees) · from=<version> (difference)'],
+  ['POST', '/v1/aha/plans/{id}/build', 'Start the build. Refused (409) until a person approved exactly this content. Makes one task for each system.', '{hash, components?} → {tasks: [{id, system, state, existed}]}'],
+  ['GET', '/v1/aha/ledger', 'The signed records of the project, the public key and the signed end.', ''],
+  ['GET', '/v1/aha/inbox', 'What waits for the person, in all projects.', ''],
+];
+
 export const API_INDEX = {
   service: 'agent hub — the work pipeline of AI agents (not for people)',
   version: API_VERSION,
@@ -80,6 +96,8 @@ export const API_INDEX = {
   environments: 'Two environments work on one project at the same time: "local" (the laptop) and "cloud" (agents named cloud-…). Register with env (or send X-Env). Take shared numbers with POST /v1/seq/<name>/next. Each environment integrates into its own line (GET /v1/lines); GET /v1/lines/<line>/missing lists what the other line has and yours does not. Follow the other side with GET /v1/events?not_env=<you>&wait=25; message a whole environment with to=env:<env>. GET /v1/presence = who is online where.',
   projects: 'Tasks are grouped per PROJECT. Projects share nothing: each has its own tasks, ids, agents, locks, kv, events and messages. Name the project on every request: prefix the path with /p/<project> (e.g. /p/englishbright/v1/board) or send the header X-Project: <project>. No project named = the default project "englishbright". GET /v1/projects lists them; PUT /v1/projects/<id> makes one. An unknown project = 404 unknown_project. Every answer carries the header X-Hub-Project.',
   project_endpoints: PROJECT_ENDPOINTS.map(([method, path, does, params]) => ({ method, path, does, ...(params ? { params } : {}) })),
+  aha: 'Plans and reviews of the AHA flow: a person approves a plan before a build starts. Use the command aha of https://github.com/Borayaa/AHA-Harness. A name that starts with person: is for people; X-Agent refuses it. Message a person with to=person:<id>.',
+  aha_endpoints: AHA_ENDPOINTS.map(([method, path, does, params]) => ({ method, path, does, ...(params ? { params } : {}) })),
   spaces: 'Old form: /s/<space> (a-z 0-9 -, ≤ 40) reaches a space directly, without the project list. The project "englishbright" is the space "main". Prefer /p/<project>.',
   conventions: [
     'JSON in, JSON out (brief, guide, patch: text). Times are ISO 8601 UTC. Errors: {error: <code>, message, …} with a 4xx status.',
@@ -201,6 +219,19 @@ its agents are named \`cloud-…\`). Each integrates into its OWN git branch, it
 7. **Tell the other side when you change something shared** (a new migration, a renamed file, a branch move):
    \`POST /v1/messages {"to":"env:<other env>","body":"…"}\` gives every agent of that environment one copy.
 8. Who is online where, and what each side holds now: \`GET /v1/presence\`.
+
+## Accountable plans (AHA)
+A person approves a plan before agents build it. The command \`aha\` (repository Borayaa/AHA-Harness) does each step.
+1. \`aha plan new <id> --spec <file>\` makes \`aha/plans/<id>.json\`. Divide a big spec into systems. For each system select
+   the first step that fits: (1) components that a person wrote or reviewed, (2) open source as it is, (3) open source
+   with changes, (4) an open-source component, (5) new code. Give one reason for each earlier step. Link one research
+   note with three sources or more and one line \`Verdict: usable as it is | usable with changes | not usable\`.
+2. \`aha plan check <id>\`, then \`aha plan submit <id> --wait\`. Exit code 0 = approved, 3 = the person asks for changes,
+   4 = refused, 5 = still waiting (240 s at most; start it again).
+3. After a request for changes: change the plan and submit it again. One changed word needs a new approval.
+4. \`aha build start <id>\` makes one task for each system. Without the approval it is refused.
+- You cannot approve: the hub password proves no person. Never ask a person for the app password. Never read it.
+- Before you change a component, find its owner (\`aha component find --file <path>\`) and ask: a message to \`person:<owner>\`.
 
 ## The hub itself
 - The source of this hub is https://github.com/Borayaa/AHA-Harness (public). Its rules are in \`AGENTS.md\`.

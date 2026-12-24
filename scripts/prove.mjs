@@ -15,6 +15,14 @@ const BREAKS = [
   ['R7', 'src/aha/component.ts', "} else if (r.hash !== hash) bad(", "} else if (r.hash !== hash) void ("],
   ['R6', 'src/aha/ledger.ts', 'if (r.project !== project)', 'if (false)'],
   ['R6', 'src/aha/ledger.ts', 'if (!ended) problems.push', 'if (false) problems.push'],
+  ['R13', 'src/aha/store.ts', "if (p.state !== 'approved' || !record) refuse(", "if (false) refuse("],
+  ['R25', 'src/aha/store.ts', 'if (p.hash !== hash) refuse(', 'if (false) refuse('],
+  ['R25', 'src/aha/store.ts', 'if (p.version !== b.version || p.hash !== b.hash) refuse(', 'if (false) refuse('],
+  ['R28', 'src/aha/store.ts', 'if (!req.key || s.key_hash !== req.key || !(Number(s.key_until) > this.now())) refuse(', 'if (false) refuse('],
+  ['R28', 'src/aha/web.ts', "if (write && request.headers.get('origin') !== url.origin)", 'if (false)'],
+  ['R28', 'src/aha/web.ts', "p.length >= MIN_PASSWORD && p !== (env.AGENT_HUB_TOKEN ?? '')", 'p.length >= 0'],
+  ['R28', 'src/gate.ts', "if (agent?.startsWith('person:'))", 'if (false)'],
+  ['R28', 'cli/hub.ts', 'if (c.io.env.CLAUDECODE !== undefined)', 'if (false)'],
   ['R31', 'src/aha/component.ts', "r.class === 'human_written' ? 'authorship' : 'review'", "r.class === 'human_written' ? 'review' : 'review'"],
 ];
 

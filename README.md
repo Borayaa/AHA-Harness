@@ -21,3 +21,13 @@ Node 22.24 or later runs it directly. No build is necessary.
 - `aha check` checks the registry (`components/<id>/component.json`) and the ledger (`aha/ledger/`) offline. It exits 0 or 1.
 - `aha component new|show|hash|find` makes and finds components. `aha component find --file <path>` shows who answers for a file.
 - `npm run prove` breaks the code of the important requirements, one line at a time, and shows that their tests fail.
+
+### Plans and approvals
+
+- `aha plan new <id> --spec <file>` makes a plan. `aha plan check <id>` checks it offline.
+- `aha plan submit <id> --wait` sends it to the person and waits for the answer, 240 seconds at most.
+- `aha build start <id>` makes one hub task for each system. The server refuses it until a person approved exactly this content.
+- `aha ledger pull` writes the signed records to `aha/ledger/`. Commit them.
+- The person uses `aha inbox`, `aha show`, `aha approve`, `aha changes` and `aha refuse` on a real terminal, or the app at `/app/`.
+- Agents need the env var `AGENT_HUB_TOKEN`. The person needs a password that is only in the Worker secret `AHA_PERSON_PASSWORD`. Never put it in a file or an env var on the laptop.
+- Local server: write `AGENT_HUB_TOKEN=…` and `AHA_PERSON_PASSWORD=…` (test values) in `.dev.vars`, then run `npx wrangler dev`.

@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach } from 'vitest';
-import { run, type Io } from '../cli/main';
+import { run } from '../cli/main';
+import type { Io } from '../cli/types';
 import { hashOf } from '../src/aha/canon';
 import { makeKeys, signHead, signRecord, type LedgerRecord, type RecordBody } from '../src/aha/ledger';
 
@@ -25,11 +26,27 @@ export function project(files: Record<string, unknown> = {}) {
   const aha = async (args: string[], io: Partial<Io> = {}) => {
     let out = '';
     let err = '';
-    const code = await run([...args, '--json'], { cwd: dir, env: {}, out: (s) => (out += s), err: (s) => (err += s), ...io });
+    const code = await run([...args, '--json'], {
+      cwd: dir, env: {}, out: (s) => (out += s), err: (s) => (err += s), now: () => Date.now(), askPassword: null, confirm: async () => false,
+      fetch: async () => { throw new Error('a test must not reach the network'); }, ...io,
+    });
     return { code, out, err, j: (out.trim() ? JSON.parse(out.trim().split('\n').at(-1)!) : null) as any };
   };
   return { dir, write, read, aha };
 }
+
+export const NOTE = (verdict = 'not usable') => `# Research\n- https://example.com/a\n- https://example.com/b\n- https://example.com/c\n\nVerdict: ${verdict}\n`;
+export const SPEC = '# Spec\n\n| ID | Requirement |\n| --- | --- |\n| R1 | A cart. |\n| R2 | A payment. |\n\n## Slices\n\n1. The cart.\n2. The payment.\n';
+/** A system with a good form at step 5. */
+export const system = (id: string, covers: string[], more: Record<string, unknown> = {}) => ({
+  id, title: `The ${id}`, description: `Makes the ${id}.`, covers, step: 5, passed_over: [1, 2, 3, 4].map((step) => ({ step, reason: `Step ${step} has no part for this.` })),
+  components: [], alternatives: [], new_components: [{ id: `new-${id}`, purpose: `The ${id} code.` }], research: `aha/research/${id}.md`, ...more,
+});
+/** The files of a good plan "shop" with two systems. */
+export const shop = (): Record<string, unknown> => ({
+  'docs/shop.md': SPEC, 'aha/research/cart.md': NOTE(), 'aha/research/pay.md': NOTE(),
+  'aha/plans/shop.json': { id: 'shop', title: 'A small shop', summary: 'Makes a shop.', spec: 'docs/shop.md', systems: [system('cart', ['R1']), system('pay', ['R2'])] },
+});
 
 export const newArgs = (id: string, file: string, ...more: string[]) => ['component', 'new', id, '--name', `The ${id}`, '--purpose', 'Does one thing.', '--interface', 'f(x) → y', '--file', file, ...more];
 

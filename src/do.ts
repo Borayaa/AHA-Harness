@@ -2,9 +2,13 @@
 // already checked the token and passes the caller's agent name + space in headers it set itself.
 import { DurableObject } from 'cloudflare:workers';
 import { Hub, type Db } from './hub.js';
+import { Aha, AHA_SPACE } from './aha/store.ts';
 
 export class AgentHub extends DurableObject {
   private hub: Hub;
+  private db: Db;
+  /** Only in the space _aha: its tables are made at the first request there. */
+  private aha: Aha | null = null;
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
@@ -13,6 +17,7 @@ export class AgentHub extends DurableObject {
       all: (q, ...p) => sql.exec(q, ...(p as (string | number | null | ArrayBuffer)[])).toArray() as Record<string, unknown>[],
       tx: (fn) => ctx.storage.transactionSync(fn),
     };
+    this.db = db;
     this.hub = new Hub(db);
   }
 
@@ -28,6 +33,12 @@ export class AgentHub extends DurableObject {
           return json(400, { error: 'bad_json', message: 'the body is not valid JSON' });
         }
       }
+    }
+    if (request.headers.get('x-hub-space') === AHA_SPACE) {
+      this.aha ??= new Aha(this.db);
+      const h = (name: string) => request.headers.get(name);
+      const r = await this.aha.handle({ method: request.method, path: url.pathname, query: url.searchParams, body, agent: h('x-hub-agent'), project: h('x-hub-project') ?? '', session: h('x-aha-session'), key: h('x-aha-key') });
+      return json(r.status, r.json ?? null);
     }
     const idem = request.headers.get('idempotency-key');
     if (idem) url.searchParams.set('_idem', idem.slice(0, 200));
