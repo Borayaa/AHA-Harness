@@ -2,7 +2,7 @@
 // repository to a temporary folder, breaks one line, and runs the tests of that requirement. They must fail.
 // Run: npm run prove [-- R6]
 import { spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,8 @@ const BREAKS = [
   ['R6', 'src/aha/component.ts', "else if (e.state === 'none') bad(", "else if (e.state === 'none') void ("],
   ['R6', 'src/aha/ledger.ts', 'ok = r.key === print && ', 'ok = true || '],
   ['R7', 'src/aha/component.ts', "if (e.state === 'void') bad(", "if (e.state === 'void') void ("],
-  ['R7', 'src/aha/component.ts', "} else if (r.hash !== hash) bad(", "} else if (r.hash !== hash) void ("],
+  ['R7', 'src/aha/component.ts', "message);\n    if (r.hash !== hash) bad(", "message);\n    if (r.hash !== hash) void ("],
+  ['R8', 'src/aha/component.ts', "for (const p of checkSource(r.source, now)) bad(", "for (const p of checkSource(r.source, now)) void ("],
   ['R6', 'src/aha/ledger.ts', 'if (r.project !== project)', 'if (false)'],
   ['R6', 'src/aha/ledger.ts', 'if (!ended) problems.push', 'if (false) problems.push'],
   ['R13', 'src/aha/store.ts', "if (p.state !== 'approved' || !record) refuse(", "if (false) refuse("],
@@ -40,6 +41,8 @@ const BREAKS = [
 const root = fileURLToPath(new URL('..', import.meta.url));
 const vitest = join(root, 'node_modules/.bin/vitest');
 /** One vitest run with one worker, so that several can run at the same time. */
+/** The tests without a browser: faster, and enough for every break above. */
+const FILES = readdirSync(join(root, 'test')).filter((f) => /^aha-.*\.test\.ts$/.test(f) && f !== 'aha-app.test.ts').map((f) => `test/${f}`);
 const test = (cwd, args) => new Promise((done) => {
   const p = spawn(vitest, ['run', '--maxWorkers=1', ...args], { cwd });
   let out = '';
@@ -56,7 +59,7 @@ async function prove([id, file, from, to]) {
     const text = readFileSync(join(dir, file), 'utf8');
     if (text.split(from).length !== 2) return `BAD  ${id}: the text to break is not one time in ${file}: ${from}`;
     writeFileSync(join(dir, file), text.replace(from, () => to));
-    const r = await test(dir, ['test/aha-', '-t', `\\b${id}\\b`]);
+    const r = await test(dir, [...FILES, '-t', `\\b${id}\\b`]);
     const failed = r.code !== 0 && /\d+ failed/.test(r.out);
     return `${failed ? 'ok  ' : 'BAD '} ${id}: ${file}: ${from.slice(0, 60)} → the tests ${failed ? 'fail, as they must' : 'did NOT fail'}`;
   } finally {
@@ -67,7 +70,7 @@ async function prove([id, file, from, to]) {
 const only = process.argv[2];
 const todo = BREAKS.filter(([id]) => !only || only === id);
 // The tests must pass before a break can prove anything.
-if ((await test(root, [])).code !== 0) throw new Error('The tests fail without a break. Repair them first.');
+if ((await test(root, FILES)).code !== 0) throw new Error('The tests fail without a break. Repair them first.');
 let bad = 0;
 await Promise.all(Array.from({ length: Math.max(1, Math.min(8, availableParallelism())) }, async () => {
   for (let next = todo.shift(); next; next = todo.shift()) {

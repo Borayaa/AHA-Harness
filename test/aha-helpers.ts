@@ -48,6 +48,12 @@ export const shop = (): Record<string, unknown> => ({
   'aha/plans/shop.json': { id: 'shop', title: 'A small shop', summary: 'Makes a shop.', spec: 'docs/shop.md', systems: [system('cart', ['R1']), system('pay', ['R2'])] },
 });
 
+/** Evidence that passes R8. */
+export const source = (more: Record<string, unknown> = {}) => ({
+  repo: 'example/zod', npm: 'zod', version: '4.1.0', integrity: `sha512-${'A'.repeat(86)}==`, licence: 'MIT', stars: 1000, downloads: 12, released_at: '2026-12-01T00:00:00Z',
+  archived: false, advisories: { high: 0, other: 1 }, quality: 'It has types, tests and good documentation.', checked_at: '2026-12-24T00:00:00Z', ...more,
+});
+
 export const newArgs = (id: string, file: string, ...more: string[]) => ['component', 'new', id, '--name', `The ${id}`, '--purpose', 'Does one thing.', '--interface', 'f(x) → y', '--file', file, ...more];
 
 /** A ledger as the server makes it: signed, one chain. */

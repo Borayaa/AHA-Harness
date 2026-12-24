@@ -46,3 +46,11 @@ Node 22.24 or later runs it directly. No build is necessary.
 - Press `?` to see the keys. The full flow works with the keyboard only.
 - The files are in `app/`. There is no framework and no build step. `app/dom.js` is the only place that makes elements.
 - `test/aha-app.test.ts` runs the app in a browser when Playwright is on the computer. Playwright is not a dependency.
+
+### Open-source components
+
+- `aha component new <id> --class open_source --repo <owner/name> --npm <package> --version <exact> --quality "<what you saw>" …` collects the evidence from GitHub, npm and OSV, and refuses a weak component.
+- The limits are in `src/aha/source.ts`: 1,000 stars, a release in the last 12 months, one exact version, a licence on the list, no open high advisory, not archived.
+- Without a connection to these addresses, write the evidence in a JSON file and use `--source <file>`.
+- It has no `--file`: its version and its integrity value pin it. A copy in the repository is agent code and needs a review.
+- The package and the repository must name each other. So a package with a similar name cannot show the stars of the real project.

@@ -116,8 +116,8 @@ export interface SystemView extends Omit<System, 'components' | 'alternatives'> 
   step_name: string;
   verdict: Verdict | null;
   sources: string[];
-  components: { id: string; name: string; class: SourceClass | null; score: number | null; owner: string | null; grade: Grade | null }[];
-  alternatives: { id: string; instead_of: string; class: SourceClass | null; score: number | null; owner: string | null; grade: Grade | null }[];
+  components: { id: string; name: string; class: SourceClass | null; score: number | null; owner: string | null; grade: Grade | null; source: Record<string, unknown> | null }[];
+  alternatives: { id: string; instead_of: string; class: SourceClass | null; score: number | null; owner: string | null; grade: Grade | null; source: Record<string, unknown> | null }[];
 }
 export interface PlanCheck { ok: boolean; problems: PlanProblem[]; requirements: { id: string; systems: string[] }[]; systems: SystemView[] }
 
@@ -183,12 +183,12 @@ export function checkPlan(b: Bundle, registry: ComponentRecord[], broken: Set<st
     }
     const face = (id: string) => {
       const r = reg.get(id);
-      return { class: r?.class ?? null, score: r?.score ?? null };
+      return { class: r?.class ?? null, score: r?.score ?? null, owner: r?.owner ?? null, grade: r?.grade ?? null, source: r?.source ?? null };
     };
     return {
       ...s, step_name: STEPS[s.step]!, ...n,
-      components: s.components.map((id) => ({ id, name: reg.get(id)?.name ?? id, ...face(id), owner: reg.get(id)?.owner ?? null, grade: reg.get(id)?.grade ?? null })),
-      alternatives: s.alternatives.map((a) => ({ ...a, ...face(a.id), owner: reg.get(a.id)?.owner ?? null, grade: reg.get(a.id)?.grade ?? null })),
+      components: s.components.map((id) => ({ id, name: reg.get(id)?.name ?? id, ...face(id) })),
+      alternatives: s.alternatives.map((a) => ({ ...a, ...face(a.id) })),
     };
   });
   return { ok: !problems.length, problems, requirements: spec.ids.map((id) => ({ id, systems: systems.filter((s) => s.covers.includes(id)).map((s) => s.id) })), systems: views };

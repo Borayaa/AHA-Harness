@@ -67,10 +67,11 @@ async function seed() {
   write('src/money.ts', "/** Money in the smallest unit, so no amount has a rounding fault. */\nexport interface Money { amount: number; currency: 'USD' | 'EUR' }\n\nexport function add(a: Money, b: Money): Money {\n  if (a.currency !== b.currency) throw new Error('two currencies');\n  return { amount: a.amount + b.amount, currency: a.currency };\n}\n");
   write('src/cart.ts', "import { add, type Money } from './money';\n\nexport interface Line { name: string; price: Money; count: number }\n\nexport function total(lines: Line[]): Money {\n  let sum: Money = { amount: 0, currency: 'USD' };\n  for (const l of lines) sum = add(sum, { ...l.price, amount: l.price.amount * l.count });\n  return sum;\n}\n");
   write('src/price-text.ts', "/** A price as a text for a person. */\nexport function priceText(amount: number, currency: string): string {\n  return `${(amount / 100).toFixed(2)} ${currency}`;\n}\n");
-  write('vendor/queue.js', 'export const queue = [];\n');
+  // Invented evidence for an invented project: the demo asks no other server.
+  write('queue-evidence.json', { repo: 'example/small-queue', npm: 'small-queue', version: '3.2.1', integrity: `sha512-${'A'.repeat(86)}==`, licence: 'MIT', stars: 4200, downloads: 180000, released_at: '2026-11-02T00:00:00Z', archived: false, advisories: { high: 0, other: 1 }, quality: 'Types, 210 tests, and a clear guide. Two old faults are open.', checked_at: '2026-12-01T00:00:00Z' });
   write('docs/shop.md', '# Demo shop\n\n| ID | Requirement |\n| --- | --- |\n| R1 | A visitor puts products into a cart and sees the total. |\n| R2 | A visitor pays with a card. |\n| R3 | The shop sends a receipt by e-mail. |\n\n## Slices\n\n1. The cart.\n2. The payment.\n3. The receipt.\n');
   await aha([0], 'component', 'new', 'money', '--name', 'Money', '--purpose', 'Adds amounts of money without a rounding fault.', '--interface', 'add(a, b) → Money', '--file', 'src/money.ts', '--domain', 'payment');
-  await aha([0], 'component', 'new', 'queue', '--name', 'Small queue', '--purpose', 'Sends work again after a fault.', '--interface', 'queue.push(job)', '--file', 'vendor/queue.js', '--domain', 'mail', '--class', 'open_source');
+  await aha([0], 'component', 'new', 'queue', '--name', 'Small queue', '--purpose', 'Sends work again after a fault.', '--interface', 'queue.push(job)', '--domain', 'mail', '--class', 'open_source', '--source', 'queue-evidence.json');
 
   await aha([0], 'component', 'new', 'price-text', '--name', 'Price text', '--purpose', 'Writes a price for a person.', '--interface', 'priceText(amount, currency) → string', '--file', 'src/price-text.ts', '--domain', 'cart');
 

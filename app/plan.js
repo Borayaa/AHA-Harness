@@ -1,6 +1,6 @@
 // The plan view (R24, R25): the outline, the systems with their reasons and components, and the comments.
 import { compose, decisions, diffLines, rail } from './comments.js';
-import { answers, h, key, outside, when } from './dom.js';
+import { answers, h, key, origin, outside, when } from './dom.js';
 
 const count = (v, id) => v.comments.filter((c) => !c.resolved && c.anchor.system === id).length;
 const badge = (n) => (n ? h('span', { class: 'count', 'aria-label': `${n} open comments` }, String(n)) : null);
@@ -15,8 +15,8 @@ function system(c, s) {
     h('p', { class: 'text' }, s.description),
     h('ol', { class: 'steps', 'aria-label': 'Why this step' }, s.passed_over.map((p) => h('li', { class: 'over' }, h('b', null, `Step ${p.step} does not fit. `), p.reason)), h('li', { class: 'taken' }, h('b', null, `Step ${s.step}: ${s.step_name}`))),
     s.components.length || s.new_components.length ? h('ul', { class: 'parts', 'aria-label': 'Components' },
-      s.components.map((x) => h('li', null, h('b', null, x.name), h('span', { class: 'id' }, x.id), answers(x, v.evidence[x.id]))),
-      s.alternatives.map((x) => h('li', { class: 'alt' }, h('span', { class: 'id' }, x.id), ` fits also, in place of ${x.instead_of}. `, answers(x, v.evidence[x.id]))),
+      s.components.map((x) => h('li', null, h('b', null, x.name), h('span', { class: 'id' }, x.id), answers(x, v.evidence[x.id]), origin(x.source))),
+      s.alternatives.map((x) => h('li', { class: 'alt' }, h('span', { class: 'id' }, x.id), ` fits also, in place of ${x.instead_of}. `, answers(x, v.evidence[x.id]), origin(x.source))),
       s.new_components.map((x) => h('li', { class: 'new' }, h('b', null, x.id), h('span', { class: 'answers ai_generated' }, 'New agent code. A person must review it before another plan can use it.'), h('span', { class: 'text' }, x.purpose)))) : null,
     h('details', { class: 'research' }, h('summary', null, h('b', null, `Research: ${s.verdict ?? 'no verdict'}`), ` · ${s.sources.length} sources`), h('ul', null, s.sources.map((u) => h('li', null, outside(u)))), h('pre', null, v.notes.find((n) => n.path === s.research)?.text ?? '')));
 }
