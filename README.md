@@ -54,3 +54,9 @@ Node 22.24 or later runs it directly. No build is necessary.
 - Without a connection to these addresses, write the evidence in a JSON file and use `--source <file>`.
 - It has no `--file`: its version and its integrity value pin it. A copy in the repository is agent code and needs a review.
 - The package and the repository must name each other. So a package with a similar name cannot show the stars of the real project.
+
+### Guides and the grader
+
+- `docs/guides/` has short guides for agents. `docs/research/` has the report of each one. The guides 6, 7 and 8 end with the rubric of the grader.
+- `aha component grade <id>` asks Claude Fable 5.2 for a score of 0 to 1 for each criterion. It needs the env var `ANTHROPIC_API_KEY`, and each call costs money. It sends the files of the component to the Anthropic API.
+- The class comes from evidence. The grade only puts the score inside the band of the class. When the grader does not answer, the last score stays and the mark is `ungraded`.

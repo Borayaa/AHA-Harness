@@ -53,7 +53,7 @@ describe('the plan check (offline)', () => {
       if (id === 'c') continue;
       await s.add('review', [{ id, hash: p.read(file).hash }]);
       const quality = id === 'a' ? 0 : 0.5;
-      p.write(file, withClass({ ...p.read(file), grade: { status: 'graded', quality, model: 'm', rubric: '1' } }, 'human_reviewed', 'owner'));
+      p.write(file, withClass({ ...p.read(file), grade: { status: 'graded', quality, model: 'm', rubric: '1', hash: p.read(file).hash } }, 'human_reviewed', 'owner'));
     }
     for (const [f, v] of Object.entries(await s.files())) p.write(f, v);
   };

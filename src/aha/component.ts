@@ -10,7 +10,7 @@ export type SourceClass = (typeof CLASSES)[number];
 export const BANDS: Record<SourceClass, readonly [number, number]> = { human_written: [500, 1000], human_reviewed: [300, 499], open_source: [100, 299], ai_generated: [0, 99] };
 export const isAccountable = (c: SourceClass): boolean => c === 'human_written' || c === 'human_reviewed';
 
-export interface Grade { status: 'graded' | 'ungraded'; quality?: number; model?: string; rubric?: string; at?: string }
+export interface Grade { status: 'graded' | 'ungraded'; quality?: number; model?: string; rubric?: string; /** The content that was graded. */ hash?: string; at?: string }
 export interface ComponentRecord {
   id: string;
   name: string;
@@ -83,6 +83,7 @@ export function checkForm(value: unknown): Problem[] {
   else {
     if (g.quality !== undefined && !(typeof g.quality === 'number' && g.quality >= 0 && g.quality <= 1)) bad('bad_field', '"grade.quality" must be 0 to 1.');
     if (g.status === 'graded' && !(typeof g.quality === 'number' && typeof g.model === 'string' && g.model && typeof g.rubric === 'string' && g.rubric)) bad('bad_field', 'A graded record needs quality, model and rubric (R3).');
+    else if (g.status === 'graded' && g.hash !== value.hash) bad('grade_old', 'The grade is for other content. Grade the component again, or set grade.status to ungraded.');
   }
   if (value.source !== undefined && (value.class !== 'open_source' || !isObj(value.source) || !plainSource(value.source))) bad('bad_field', '"source" is only for open_source, and it has only plain values.');
   if (!CLASSES.includes(value.class as SourceClass)) bad('bad_field', `"class" must be one of ${CLASSES.join(', ')}.`);

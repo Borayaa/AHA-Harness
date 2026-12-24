@@ -3,7 +3,7 @@
 declare module 'node:fs' {
   interface Stats { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean; size: number }
   export function readFileSync(path: string): Uint8Array;
-  export function readFileSync(path: string, encoding: 'utf8'): string;
+  export function readFileSync(path: string | URL, encoding: 'utf8'): string;
   export function writeFileSync(path: string, data: string): void;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
   export function rmSync(path: string, options: { recursive?: boolean; force?: boolean }): void;
@@ -33,3 +33,4 @@ declare const process: {
   stdout: { write(s: string): void; isTTY?: boolean };
   stderr: { write(s: string): void; isTTY?: boolean };
 };
+interface ImportMeta { url: string }
