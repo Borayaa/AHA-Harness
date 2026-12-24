@@ -2,6 +2,7 @@
 // that space's Durable Object (do.ts → hub.ts). Projects: /p/<project>/… or the header X-Project; the list
 // of projects is kept in a registry space of its own (REGISTRY). The old /s/<space>/… prefix still works. No import of the Durable Object class here, so the tests run it in Node.
 import { limitedCheck, type LimitKv } from '../vendor/loginLimit.js';
+import { agentAha, appGate, type Call } from './aha/web.ts';
 
 /** The Durable Object namespace as gate.ts needs it (structural: the tests pass a fake). */
 export interface HubNamespace {
@@ -15,6 +16,10 @@ export interface Env {
   AGENT_HUB_TOKEN?: string;
   /** Where wrong tokens are counted (optional KV; none = the Cache API of the location). */
   LOGIN_LIMIT?: LimitKv;
+  /** The password of the person who approves and reviews (src/aha/web.ts). Never the hub password. */
+  AHA_PERSON_PASSWORD?: string;
+  /** The static files of the app at /app/. */
+  ASSETS?: { fetch(request: Request): Promise<Response> };
 }
 
 const AGENT = /^[A-Za-z0-9._:@/-]{1,64}$/;
@@ -86,9 +91,24 @@ export async function sameSecret(a: string, b: string): Promise<boolean> {
   return diff === 0;
 }
 
+/** The registered projects (the first one is always there). */
+async function projectList(env: Env): Promise<Record<string, ProjectInfo>> {
+  const res = await env.HUB.get(env.HUB.idFromName(REGISTRY) as never).fetch(new Request('https://hub/v1/kv?prefix=project:&values=1', { headers: { 'x-hub-space': REGISTRY } }));
+  const rows = res.ok ? (((await res.json()) as { keys?: { key: string; value: unknown }[] }).keys ?? []) : [];
+  const out: Record<string, ProjectInfo> = { ...BUILTIN };
+  for (const r of rows) if (r.value && typeof r.value === 'object') out[r.key.slice('project:'.length)] = r.value as ProjectInfo;
+  return out;
+}
+
 export async function gate(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === '/robots.txt') return new Response('User-agent: *\nDisallow: /\n', { headers: { 'content-type': 'text/plain', ...HEADERS } });
+  /** A request to the space of a project, for the AHA app and its endpoints. */
+  const aha: Call = (project, method, path, body, headers = {}) => env.HUB.get(env.HUB.idFromName(spaceOf(project)) as never)
+    .fetch(new Request(`https://hub${path}`, { method, headers: { 'x-hub-space': spaceOf(project), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }));
+  // People: the app has its own password. A browser that opens the address of the hub goes to the app.
+  if (url.pathname === '/' && request.method === 'GET' && request.headers.get('sec-fetch-mode') === 'navigate') return new Response(null, { status: 302, headers: { location: '/app/', ...HEADERS } });
+  if (url.pathname === '/app' || url.pathname.startsWith('/app/')) return appGate(request, env, { call: aha, projects: async () => Object.keys(await projectList(env)) });
   const token = presentedToken(request.headers.get('authorization'));
   const expected = env.AGENT_HUB_TOKEN ?? '';
   // Wrong tokens are limited per client (429 + Retry-After; the rule of the briefing and docs sites,
@@ -106,6 +126,9 @@ export async function gate(request: Request, env: Env): Promise<Response> {
 
   const agent = request.headers.get('x-agent');
   if (agent !== null && !AGENT.test(agent)) return reply(400, { error: 'bad_agent', message: 'X-Agent = 1-64 of A-Z a-z 0-9 . _ : @ / -' });
+  // Messages to person:<id> are for a person. No agent may read them away or write as that person.
+  // "aha" is the server itself: it sends the decisions of the person.
+  if (agent && (agent.startsWith('person:') || agent === 'aha')) return reply(400, { error: 'bad_agent', message: 'X-Agent must not be "aha" or start with "person:": these names are for the server and for people' });
   const envName = request.headers.get('x-env');
   if (envName !== null && !ENV.test(envName)) return reply(400, { error: 'bad_env', message: 'X-Env = 1-32 of a-z 0-9 -' });
   const call = (space: string, method: string, path: string, body?: unknown): Promise<Response> => {
@@ -113,14 +136,7 @@ export async function gate(request: Request, env: Env): Promise<Response> {
     if (agent) h.set('x-hub-agent', agent);
     return env.HUB.get(env.HUB.idFromName(space) as never).fetch(new Request(`https://hub${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }));
   };
-  /** The registered projects (the first one is always there). */
-  const projects = async (): Promise<Record<string, ProjectInfo>> => {
-    const res = await call(REGISTRY, 'GET', '/v1/kv?prefix=project:&values=1');
-    const rows = res.ok ? (((await res.json()) as { keys?: { key: string; value: unknown }[] }).keys ?? []) : [];
-    const out: Record<string, ProjectInfo> = { ...BUILTIN };
-    for (const r of rows) if (r.value && typeof r.value === 'object') out[r.key.slice('project:'.length)] = r.value as ProjectInfo;
-    return out;
-  };
+  const projects = () => projectList(env);
 
   let path = url.pathname;
   let space = 'main';
@@ -159,7 +175,7 @@ export async function gate(request: Request, env: Env): Promise<Response> {
   if (p) path = p[2] ?? '/';
   if (named !== undefined) {
     if (!SPACE.test(named)) return reply(400, { error: 'bad_project', message: 'project = a-z 0-9 -, up to 40 characters' });
-    if (named !== DEFAULT_PROJECT && !((await projects())[named])) {
+    if (named !== DEFAULT_PROJECT && !Object.hasOwn(await projects(), named)) {
       return reply(404, { error: 'unknown_project', message: `no project ${named} — GET /v1/projects lists them; PUT /v1/projects/${named} {"title": "…"} makes it` });
     }
     space = spaceOf(named);
@@ -170,6 +186,8 @@ export async function gate(request: Request, env: Env): Promise<Response> {
     space = s[1];
     path = s[2] ?? '/';
   }
+
+  if (path === '/v1/aha' || path.startsWith('/v1/aha/')) return agentAha(request, env, aha, async () => Object.keys(await projects()), { path, search: url.search, project: space === 'main' ? DEFAULT_PROJECT : space, agent });
 
   const headers = new Headers({ 'x-hub-space': space });
   if (agent) headers.set('x-hub-agent', agent);

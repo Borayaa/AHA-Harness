@@ -16,11 +16,16 @@
   // zone (its WAF rules, the custom domain). Explicit, because wrangler leaves an unset value as Cloudflare has it.
   "preview_urls": false,
   "observability": { "enabled": true },
+  // The app for people at /app/ (src/aha/web.ts). "run_worker_first": the Worker checks each request, so no file is
+  // public. The secret AHA_PERSON_PASSWORD (12 characters or more, not the hub password) opens it; without it nobody
+  // can sign in. Locally: AHA_PERSON_PASSWORD=<anything> in .dev.vars.
+  "assets": { "directory": "./app", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none", "not_found_handling": "none" },
   "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "AgentHub" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AgentHub"] }],
   "env": {
     "dev": {
       "name": "englishbright-agent-dev",
+      "assets": { "directory": "./app", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none", "not_found_handling": "none" },
       "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "AgentHub" }] },
       "routes": [{ "pattern": "agent.blacksnake.my.id", "custom_domain": true }]
     }

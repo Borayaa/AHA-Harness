@@ -26,7 +26,10 @@ export function project(files: Record<string, unknown> = {}) {
   const aha = async (args: string[], io: Partial<Io> = {}) => {
     let out = '';
     let err = '';
-    const code = await run([...args, '--json'], { cwd: dir, env: {}, out: (s) => (out += s), err: (s) => (err += s), ...io });
+    const code = await run([...args, '--json'], {
+      cwd: dir, env: {}, out: (s) => (out += s), err: (s) => (err += s), now: () => Date.now(), askPassword: null, confirm: async () => false,
+      fetch: async () => { throw new Error('a test must not reach the network'); }, ...io,
+    });
     return { code, out, err, j: (out.trim() ? JSON.parse(out.trim().split('\n').at(-1)!) : null) as any };
   };
   return { dir, write, read, aha };

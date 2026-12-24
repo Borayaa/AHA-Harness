@@ -17,6 +17,21 @@ export const HELP = `aha — the accountable flow
   aha component find [<text>] [--file <path>] [--domain <word>]   who owns what
   aha plan new <id> --spec <file> [--title …]
   aha plan check <id>               check aha/plans/<id>.json (offline)
+  aha plan submit <id> [--note …] [--wait]
+  aha plan status <id> [--version <n>] [--wait]
+  aha build start <plan>            needs the approval of a person; makes one hub task for each system
+  aha ledger pull                   write the signed records of the server to git
+
+For the person (a decision asks for your password on your own terminal):
+  aha inbox                         what waits for you
+  aha show <id>
+  aha open [<id>]                   the address in the app
+  aha approve <id> [--resolve]      --resolve also closes your open comments
+  aha changes <id> "<comment>"
+  aha refuse <id> "<comment>"
+
+Options: --project <name> · --url <address> · --agent <name> (or AHA_AGENT) · --timeout <seconds, 240 at most>
+The hub password comes from the env var AGENT_HUB_TOKEN.
 
 Each command accepts --json. Exit codes: 0 passed or approved, 1 check failed or refused by the server,
 2 wrong use or no connection, 3 changes asked, 4 refused by the person, 5 still waiting.
@@ -25,7 +40,8 @@ Each command accepts --json. Exit codes: 0 passed or approved, 1 check failed or
 const OPTIONS = {
   json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, write: { type: 'boolean' },
   name: { type: 'string' }, purpose: { type: 'string' }, interface: { type: 'string' }, class: { type: 'string' },
-  spec: { type: 'string' }, title: { type: 'string' },
+  spec: { type: 'string' }, title: { type: 'string' }, note: { type: 'string' }, wait: { type: 'boolean' }, timeout: { type: 'string' }, version: { type: 'string' }, resolve: { type: 'boolean' },
+  project: { type: 'string' }, url: { type: 'string' }, agent: { type: 'string' }, 'accept-key': { type: 'string' }, replace: { type: 'boolean' },
   file: { type: 'string', multiple: true }, domain: { type: 'string', multiple: true },
 } as const;
 
