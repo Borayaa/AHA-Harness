@@ -237,6 +237,8 @@ A person approves a plan before agents build it. The command \`aha\` (repository
    divide larger code into more components.
 7. After the review: \`aha ledger pull\` writes the signed record to git, and the class goes up. \`aha check\` must exit 0.
    One changed byte makes the review void. Submit the component again.
+8. When all tasks are done, run each "Done when" check of the spec. Write the results in \`aha/results/<plan>.json\`.
+   \`aha report <plan>\` shows who answers for each line, the tasks and the checks. It exits 1 while something is open.
 - You cannot approve: the hub password proves no person. Never ask a person for the app password. Never read it.
 - Before you change a component, find its owner (\`aha component find --file <path>\`) and ask: a message to \`person:<owner>\`.
 

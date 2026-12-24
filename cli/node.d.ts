@@ -19,6 +19,9 @@ declare module 'node:path' {
   export function relative(from: string, to: string): string;
   export const sep: string;
 }
+declare module 'node:child_process' {
+  export function spawnSync(command: string, args: string[], options: { cwd: string; encoding: 'utf8'; maxBuffer: number }): { status: number | null; stdout: string };
+}
 declare module 'node:util' {
   type Opt = { type: 'string' | 'boolean'; multiple?: boolean; short?: string };
   export function parseArgs(c: { args: string[]; options: Record<string, Opt>; allowPositionals: boolean; strict: boolean }): { values: Record<string, string | boolean | string[] | undefined>; positionals: string[] };

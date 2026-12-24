@@ -60,3 +60,11 @@ Node 22.24 or later runs it directly. No build is necessary.
 - `docs/guides/` has short guides for agents. `docs/research/` has the report of each one. The guides 6, 7 and 8 end with the rubric of the grader.
 - `aha component grade <id>` asks Claude Fable 5.2 for a score of 0 to 1 for each criterion. It needs the env var `ANTHROPIC_API_KEY`, and each call costs money. It sends the files of the component to the Anthropic API.
 - The class comes from evidence. The grade only puts the score inside the band of the class. When the grader does not answer, the last score stays and the mark is `ungraded`.
+
+- A package needs no `--file`: its version and its integrity value pin it.
+
+### The report
+
+- `aha report` shows each component, the tests and the glue code, with class, score, owner and lines.
+- `aha report <plan>` also shows the task of each system and each "Done when" check of the spec. It exits 1 while something is open.
+- The lead agent writes the results of the checks in `aha/results/<plan>.json`: `[{"check": "<the text in the spec>", "ok": true, "note": "<what ran, and the result>"}]`.
