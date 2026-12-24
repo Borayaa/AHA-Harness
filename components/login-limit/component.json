@@ -1,0 +1,20 @@
+{
+  "id": "login-limit",
+  "name": "Login limit",
+  "purpose": "Limits wrong passwords for each client.",
+  "interface": "limitedCheck(request, check, { site, kv?, now? }) → boolean | Response 429",
+  "class": "ai_generated",
+  "score": 0,
+  "hash": "sha256:a94a049209a404d2cc12e55535bb9919b8fa3011bbb37a76fce561eba17d44f0",
+  "owner": null,
+  "domains": [
+    "security",
+    "login"
+  ],
+  "files": [
+    "vendor/loginLimit.ts"
+  ],
+  "grade": {
+    "status": "ungraded"
+  }
+}

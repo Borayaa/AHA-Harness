@@ -12,3 +12,12 @@ This repository was split from `web/agent/` of the EnglishBright repository on 2
 - Check: `npm run typecheck && npm test`.
 - Deploy (dev only, the owner's Cloudflare account): `npm run deploy:dev`. Deploy only when the owner says so. The parity check of `docs/aha-harness-spec.md` R18 passed on 2026-12-24.
 - Rules for agents: `AGENTS.md`.
+
+## The command `aha`
+
+Node 22.24 or later runs it directly. No build is necessary.
+
+- Start it in this repository: `npm run -s aha -- check`. Or run `npm link` one time, and then `aha check` in each repository.
+- `aha check` checks the registry (`components/<id>/component.json`) and the ledger (`aha/ledger/`) offline. It exits 0 or 1.
+- `aha component new|show|hash|find` makes and finds components. `aha component find --file <path>` shows who answers for a file.
+- `npm run prove` breaks the code of the important requirements, one line at a time, and shows that their tests fail.
