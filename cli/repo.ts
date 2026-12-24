@@ -4,10 +4,10 @@
 //   aha/ledger-key.json              the public key of the server
 //   aha/ledger-head.json             the signed end of the ledger
 //   aha.json                         {"project": "<hub project>"}
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { asText, contentHash, isObj, safePath, type Card } from '../src/aha/canon.ts';
-import { checkForm, checkRegistry, ID_RE, type ComponentRecord, type Problem } from '../src/aha/component.ts';
+import { asText, contentHash, isObj, safePath, sha256, type Card } from '../src/aha/canon.ts';
+import { checkForm, checkRegistry, ID_RE, type ComponentRecord, type Problem, type Snapshot } from '../src/aha/component.ts';
 import { fingerprint, verifyLedger, type LedgerProblem, type LedgerRecord, type PublicKey } from '../src/aha/ledger.ts';
 
 export class UserError extends Error {}
@@ -124,8 +124,29 @@ export class Repo {
     return contentHash(card, out);
   }
 
+  /** The registry as the server gets it: each record with the hashes of its files. */
+  async snapshot(): Promise<Snapshot[]> {
+    return Promise.all(this.components().records.map(async (record) => {
+      const files: [string, string][] = [];
+      for (const path of isObj(record) && Array.isArray(record.files) ? (record.files as string[]) : []) {
+        const b = this.bytes(path);
+        if (!b) return { record, files: null };
+        files.push([path, await sha256(b)]);
+      }
+      return { record, files };
+    }));
+  }
+
   key(): PublicKey | undefined {
     return this.json('aha/ledger-key.json') as PublicKey | undefined;
+  }
+
+  /** Writes the ledger of the server over the ledger in git: nothing else stays there. */
+  replaceLedger(key: PublicKey, records: { seq: number }[], head: unknown): void {
+    for (const old of ['aha/ledger', 'aha/ledger-head.json']) rmSync(join(this.root, old), { recursive: true, force: true });
+    this.write('aha/ledger-key.json', key);
+    for (const r of records) this.write(`aha/ledger/${String(r.seq).padStart(6, '0')}.json`, r);
+    if (head) this.write('aha/ledger-head.json', head);
   }
 
   async ledger(project?: string): Promise<{ good: LedgerRecord[]; problems: LedgerProblem[] }> {

@@ -32,8 +32,11 @@ export interface Card { name: string; purpose: string; interface: string; domain
 
 /** The content hash of a component: its card, and every path with the hash of its bytes. The order does not matter. */
 export async function contentHash(card: Card, files: { path: string; content: string | Uint8Array }[]): Promise<string> {
-  const rows = await Promise.all(files.map(async (f) => [f.path, await sha256(f.content)] as const));
-  rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return cardHash(card, await Promise.all(files.map(async (f) => [f.path, await sha256(f.content)] as [string, string])));
+}
+/** The same hash from the hashes of the files, for a server that does not have the files. */
+export async function cardHash(card: Card, files: [path: string, sha256: string][]): Promise<string> {
+  const rows = [...files].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return hashOf({ card: { name: card.name, purpose: card.purpose, interface: card.interface, domains: [...card.domains].sort() }, files: rows });
 }
 

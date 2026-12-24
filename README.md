@@ -21,3 +21,7 @@ Node 22.24 or later runs it directly. No build is necessary.
 - `aha check` checks the registry (`components/<id>/component.json`) and the ledger (`aha/ledger/`) offline. It exits 0 or 1.
 - `aha component new|show|hash|find` makes and finds components. `aha component find --file <path>` shows who answers for a file.
 - `npm run prove` breaks the code of the important requirements, one line at a time, and shows that their tests fail.
+
+### Plans
+
+- `aha plan new <id> --spec <file>` makes a plan. `aha plan check <id>` checks it offline.

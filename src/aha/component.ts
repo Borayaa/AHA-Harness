@@ -29,6 +29,9 @@ export interface ComponentRecord {
   source?: Record<string, unknown>;
 }
 
+/** A record as `aha` sends it to the server: with the hash of each file, so the server can prove the content hash. */
+export interface Snapshot { record: unknown; files: [path: string, sha256: string][] | null }
+
 export interface Problem { component: string; code: string; message: string }
 
 export const ID_RE = /^[a-z0-9][a-z0-9-]{0,59}$/;
@@ -57,6 +60,7 @@ export function checkForm(value: unknown): Problem[] {
   for (const f of ['id', 'name', 'purpose', 'interface', 'class', 'score', 'hash', 'owner', 'domains', 'files', 'grade']) if (!(f in value)) bad('missing_field', `The field "${f}" is absent.`);
   if (out.length) return out;
   if (!ID_RE.test(asText(value.id))) bad('bad_field', 'id = a-z 0-9 -, 60 characters at most.');
+  if (JSON.stringify(value).length > 20_000) bad('bad_field', 'The record is larger than 20,000 characters.');
   for (const [f, max] of TEXTS) {
     const v = value[f];
     if (typeof v !== 'string' || !v.trim() || v.length > max) bad('bad_field', `"${f}" must be a text of 1 to ${max} characters.`);
