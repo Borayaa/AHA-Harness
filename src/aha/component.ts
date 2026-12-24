@@ -2,7 +2,7 @@
 // Worker and `aha` run the same check.
 import { asText, HASH_RE, isObj, safePath } from './canon.ts';
 import { evidenceFor, type LedgerRecord } from './ledger.ts';
-import { checkSource } from './source.ts';
+import { checkSource, plainSource } from './source.ts';
 
 export const CLASSES = ['human_written', 'human_reviewed', 'open_source', 'ai_generated'] as const;
 export type SourceClass = (typeof CLASSES)[number];
@@ -73,16 +73,18 @@ export function checkForm(value: unknown): Problem[] {
   if (value.owner !== null && !(typeof value.owner === 'string' && PERSON_RE.test(value.owner))) bad('bad_field', '"owner" must be a person ID, or null.');
   if (!Array.isArray(value.domains) || value.domains.length > 20 || !value.domains.every((d) => typeof d === 'string' && ID_RE.test(d))) bad('bad_field', '"domains" must be a list of words (a-z 0-9 -).');
   const files = value.files;
-  // A package has no files here: its version and its integrity value pin it (source).
-  const least = value.class === 'open_source' ? 0 : 1;
-  if (!Array.isArray(files) || files.length < least || files.length > 200 || !files.every(safePath) || new Set(files).size !== files.length) bad('bad_field', '"files" must be a list of 1 to 200 different paths inside the repository.');
+  // An open-source component has no files here: its version and its integrity value pin it (source). A copy in this
+  // repository could be any code, so it is agent code until a person reads it.
+  if (value.class === 'open_source') {
+    if (!Array.isArray(files) || files.length) bad('bad_field', 'An open-source component has no files in this repository. Make a component without --class for a copy. It needs a review.');
+  } else if (!Array.isArray(files) || !files.length || files.length > 200 || !files.every(safePath) || new Set(files).size !== files.length) bad('bad_field', '"files" must be a list of 1 to 200 different paths inside the repository.');
   const g = value.grade;
   if (!isObj(g) || !['graded', 'ungraded'].includes(asText(g.status))) bad('bad_field', '"grade.status" must be graded or ungraded.');
   else {
     if (g.quality !== undefined && !(typeof g.quality === 'number' && g.quality >= 0 && g.quality <= 1)) bad('bad_field', '"grade.quality" must be 0 to 1.');
     if (g.status === 'graded' && !(typeof g.quality === 'number' && typeof g.model === 'string' && g.model && typeof g.rubric === 'string' && g.rubric)) bad('bad_field', 'A graded record needs quality, model and rubric (R3).');
   }
-  if (value.source !== undefined && !isObj(value.source)) bad('bad_field', '"source" must be an object.');
+  if (value.source !== undefined && (value.class !== 'open_source' || !isObj(value.source) || !plainSource(value.source))) bad('bad_field', '"source" is only for open_source, and it has only plain values.');
   if (!CLASSES.includes(value.class as SourceClass)) bad('bad_field', `"class" must be one of ${CLASSES.join(', ')}.`);
   else {
     const cls = value.class as SourceClass;

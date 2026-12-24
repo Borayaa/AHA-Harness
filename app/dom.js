@@ -82,7 +82,7 @@ export function answers(c, evidence) {
 }
 
 /** The evidence of an open-source component (R8), as the agent collected it. */
-export const origin = (s) => (s ? h('span', { class: 'text' }, `The agent measured: ${s.npm ?? s.repo} ${s.version} · ${s.licence} · ${s.stars} stars${s.downloads === null ? '' : ` · ${s.downloads} downloads a week`} · newest release ${String(s.released_at).slice(0, 10)} · ${s.advisories?.high} high and ${s.advisories?.other} other advisories · measured ${String(s.checked_at).slice(0, 10)}. `, s.quality, ' ', outside(`https://github.com/${s.repo}`)) : null);
+export const origin = (s) => (s ? h('span', { class: 'text' }, `The agent measured: ${s.npm ?? s.repo} ${s.version} · ${s.licence} · ${s.stars} stars${s.downloads === null ? '' : ` · ${s.downloads} downloads a week`} · newest release ${String(s.released_at).slice(0, 10)} · ${Number(s.advisories?.high)} high and ${Number(s.advisories?.other)} other advisories · measured ${String(s.checked_at).slice(0, 10)}. `, s.quality, ' ', outside(`https://github.com/${s.repo}`)) : null);
 
 /** One dialog at a time; resolves with the value of `done(value)`, or null when the person closes it. */
 export function dialog(build) {

@@ -52,4 +52,5 @@ Node 22.24 or later runs it directly. No build is necessary.
 - `aha component new <id> --class open_source --repo <owner/name> --npm <package> --version <exact> --quality "<what you saw>" …` collects the evidence from GitHub, npm and OSV, and refuses a weak component.
 - The limits are in `src/aha/source.ts`: 1,000 stars, a release in the last 12 months, one exact version, a licence on the list, no open high advisory, not archived.
 - Without a connection to these addresses, write the evidence in a JSON file and use `--source <file>`.
-- A package needs no `--file`: its version and its integrity value pin it.
+- It has no `--file`: its version and its integrity value pin it. A copy in the repository is agent code and needs a review.
+- The package and the repository must name each other. So a package with a similar name cannot show the stars of the real project.

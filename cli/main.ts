@@ -79,6 +79,7 @@ const component: Command = async (c) => {
     if (cls === 'human_written' || cls === 'human_reviewed') throw new UserError(`Only a person gives the class ${cls}. Make the component without --class. Then a person reads it.`);
     const files = list(c, 'file').map((f) => repo.toRoot(c.io.cwd, f)).sort();
     const card = { name: need(text(c, 'name'), '--name'), purpose: need(text(c, 'purpose'), '--purpose'), interface: need(text(c, 'interface'), '--interface'), domains: list(c, 'domain') };
+    if (cls === 'open_source' && files.length) throw new UserError('An open-source component has no files here. Leave out --file. A copy in this repository is agent code: make it without --class.');
     const hash = await repo.hash(card, files);
     if (!hash || (!files.length && cls !== 'open_source')) throw new UserError('Give one --file or more. Each must be a normal file in this repository.');
     const record: ComponentRecord = {

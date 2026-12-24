@@ -40,6 +40,14 @@ export const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 /** No range, no "latest": it must begin like a version and hold no sign of a range, also not "4.x". */
 export const VERSION = /^(?!.*\.x(\.|$))[A-Za-z]*[-_@/]?v?\d[A-Za-z0-9._+-]{0,60}$/;
 
+const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
+
+/** One licence of the list, or an "OR" with one side on the list. "AND" and "WITH" add conditions: a person must look. */
+export const licenceOk = (v: string): boolean => v.replace(/^\((.*)\)$/, '$1').split(' OR ').some((x) => (THRESHOLDS.licences as readonly string[]).includes(x));
+
+/** Only plain values: the app puts them into text. */
+export const plainSource = (v: Record<string, unknown>): boolean => Object.entries(v).every(([k, x]) => x === null || ['string', 'number', 'boolean'].includes(typeof x) || (k === 'advisories' && isObj(x) && Object.values(x).every((n) => typeof n === 'number')));
+
 /** `now` only refuses a measurement from the future. */
 export function checkSource(v: unknown, now: number): { code: string; message: string }[] {
   const out: { code: string; message: string }[] = [];
@@ -58,9 +66,11 @@ export function checkSource(v: unknown, now: number): { code: string; message: s
   field(!Number.isNaN(released), 'released_at', 'a time like 2026-12-24T00:00:00Z');
   field(!Number.isNaN(checked) && checked <= now + day, 'checked_at', 'the time of the measurement, not in the future');
   if (!VERSION.test(asText(v.version))) bad('source_version', 'source.version must be one exact version, not a range and not "latest".');
+  else if (typeof v.npm === 'string' && !SEMVER.test(asText(v.version))) bad('source_version', 'The version of a package has three numbers, for example 4.1.0.');
   if (count(v.stars) && v.stars < THRESHOLDS.stars) bad('source_stars', `The project has ${v.stars} stars. ${THRESHOLDS.stars} is the limit.`);
+  if (released > checked) bad('source_field', 'source.released_at is after the measurement.');
   if (checked - released > THRESHOLDS.release_days * day) bad('source_old', `The newest release was ${Math.floor((checked - released) / day)} days before the measurement. ${THRESHOLDS.release_days} is the limit.`);
-  if (!(THRESHOLDS.licences as readonly string[]).includes(asText(v.licence))) bad('source_licence', `The licence "${asText(v.licence).slice(0, 40)}" is not on the list: ${THRESHOLDS.licences.join(', ')}.`);
+  if (!licenceOk(asText(v.licence))) bad('source_licence', `The licence "${asText(v.licence).slice(0, 40)}" is not on the list: ${THRESHOLDS.licences.join(', ')}.`);
   if (isObj(v.advisories) && count(v.advisories.high) && v.advisories.high > 0) bad('source_advisory', `This version has ${v.advisories.high} open advisories of high or critical severity.`);
   if (v.archived === true) bad('source_archived', 'The project is archived. Nobody repairs it.');
   return out;

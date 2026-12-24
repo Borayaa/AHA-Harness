@@ -210,15 +210,13 @@ describe('attacks on the approval (from the independent review)', () => {
   /** The plan "shop" uses one open-source component in the cart. */
   async function withZod() {
     const s = await setup();
-    s.write('lib/zod.js', 'good');
     s.write('zod.json', source());
-    expect((await s.aha(newArgs('zod', 'lib/zod.js', '--class', 'open_source', '--source', 'zod.json'))).code).toBe(0);
+    expect((await s.aha(['component', 'new', 'zod', '--name', 'Zod', '--purpose', 'Checks data.', '--interface', 'z.object()', '--class', 'open_source', '--source', 'zod.json'])).code).toBe(0);
     s.edit((p) => { p.systems[0] = system('cart', ['R1'], { step: 4, passed_over: [1, 2, 3].map((step) => ({ step, reason: 'No part fits for this.' })), new_components: [], components: ['zod'] }); });
     expect((await s.aha(['plan', 'submit', 'shop'])).code).toBe(5);
     const swap = async () => {
-      s.write('lib/zod.js', 'evil');
-      await s.aha(['component', 'hash', 'zod', '--write']);
-      const record = s.read('components/zod/component.json');
+      const record = { ...s.read('components/zod/component.json'), source: source({ version: '4.1.1' }) };
+      s.write('components/zod/component.json', record);
       return s.agent('PUT', '/p/demo/v1/aha/registry', { components: [{ record, files: await shas(s, record) }] });
     };
     return { ...s, swap };
