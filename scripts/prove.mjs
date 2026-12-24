@@ -25,6 +25,9 @@ const BREAKS = [
   ['R25', 'src/aha/store.ts', 'if (p.version !== b.version || p.hash !== b.hash) refuse(', 'if (false) refuse('],
   ['R26', 'src/aha/reviews.ts', 'if (left.length) refuse(', 'if (false) refuse('],
   ['R26', 'src/aha/reviews.ts', '!authorship && lines > MAX_LINES', 'false'],
+  ['R26', 'src/aha/reviews.ts', 'if (moved.length) refuse(', 'if (false) refuse('],
+  ['R26', 'src/aha/reviews.ts', 'if (data.files.length === before) refuse(', 'if (false) refuse('],
+  ['R31', 'src/aha/reviews.ts', "(r.type === 'review' && !authorship)", "r.type === 'review'"],
   ['R31', 'src/aha/reviews.ts', "decision === 'approve' ? (r.authorship === 1 ? 'authorship' : 'review')", "decision === 'approve' ? (r.authorship === 1 ? 'authorship' : 'authorship')"],
   ['R28', 'src/aha/store.ts', 'if (!req.key || s.key_hash !== req.key || !(Number(s.key_until) > this.now())) refuse(', 'if (false) refuse('],
   ['R28', 'src/aha/web.ts', "if (write && request.headers.get('origin') !== url.origin)", 'if (false)'],
@@ -53,7 +56,7 @@ async function prove([id, file, from, to]) {
     const text = readFileSync(join(dir, file), 'utf8');
     if (text.split(from).length !== 2) return `BAD  ${id}: the text to break is not one time in ${file}: ${from}`;
     writeFileSync(join(dir, file), text.replace(from, () => to));
-    const r = await test(dir, ['-t', `\\b${id}\\b`]);
+    const r = await test(dir, ['test/aha-', '-t', `\\b${id}\\b`]);
     const failed = r.code !== 0 && /\d+ failed/.test(r.out);
     return `${failed ? 'ok  ' : 'BAD '} ${id}: ${file}: ${from.slice(0, 60)} → the tests ${failed ? 'fail, as they must' : 'did NOT fail'}`;
   } finally {
@@ -66,7 +69,7 @@ const todo = BREAKS.filter(([id]) => !only || only === id);
 // The tests must pass before a break can prove anything.
 if ((await test(root, [])).code !== 0) throw new Error('The tests fail without a break. Repair them first.');
 let bad = 0;
-await Promise.all(Array.from({ length: Math.max(1, Math.min(6, availableParallelism() - 1)) }, async () => {
+await Promise.all(Array.from({ length: Math.max(1, Math.min(8, availableParallelism())) }, async () => {
   for (let next = todo.shift(); next; next = todo.shift()) {
     const line = await prove(next);
     if (line.startsWith('BAD')) bad++;

@@ -160,17 +160,15 @@ const inbox: Command = async (c) => {
 };
 
 type What = 'plan' | 'review';
-/** The plan or the review with this ID. When both exist, the one that waits; when both wait, --kind selects. */
+/** The plan or the review with this ID. When both exist, the person must say which one. */
 async function find(get: (path: string) => Promise<Answer>, c: Ctx, name: string): Promise<{ kind: What; r: Answer }> {
   const asked = text(c, 'kind');
   if (asked !== undefined && asked !== 'plan' && asked !== 'review') throw new UserError('--kind = plan or review.');
   const kinds: What[] = asked ? [asked] : ['plan', 'review'];
   const all = await Promise.all(kinds.map(async (kind) => ({ kind, r: await get(`/${kind}s/${name}`) })));
   const found = all.filter((x) => x.r.status === 200);
-  if (found.length < 2) return found[0] ?? all[0]!;
-  const waiting = found.filter((x) => x.r.json.state === 'waiting');
-  if (waiting.length !== 1) throw new UserError(`A plan and a review have the ID "${name}". Add --kind plan or --kind review.`);
-  return waiting[0]!;
+  if (found.length > 1) throw new UserError(`A plan and a review have the ID "${name}". Add --kind plan or --kind review.`);
+  return found[0] ?? all[0]!;
 }
 
 function reviewLines(j: Record<string, unknown>): string {
@@ -225,7 +223,7 @@ const decide = (decision: 'approve' | 'changes' | 'refuse'): Command => async (c
     if (kind === 'review' && decision === 'approve') return { code: EXIT.failed, json: { ok: false, error: 'use_app' }, text: `Read and record a review in the app: ${text(c, 'url') ?? HOST}/app/review/${project}/${name}` };
     // The person sees what the decision is about after the password and before the last question.
     c.io.err(`${visible(kind === 'plan' ? planLines(seen.json) : reviewLines(seen.json))}\n`);
-    if (decision === 'approve' && !(await c.io.confirm(`Approve version ${String(seen.json.version)}? Type yes: `))) return { code: EXIT.failed, json: { ok: false, error: 'not_confirmed' }, text: 'Nothing changed.' };
+    if (!(await c.io.confirm(`${{ approve: 'Approve', changes: 'Ask for changes to', refuse: 'Refuse' }[decision]} the ${kind} "${name}", version ${String(seen.json.version)}? Type yes: `))) return { code: EXIT.failed, json: { ok: false, error: 'not_confirmed' }, text: 'Nothing changed.' };
     if (c.opt.resolve) for (const x of (seen.json.comments as { id: number; resolved: boolean }[]).filter((y) => !y.resolved)) await call('POST', `/p/${project}/comments/${x.id}/resolve`, { resolved: true });
     const r = await call('POST', `/p/${project}/${kind}s/${name}/decide`, { decision, version: seen.json.version, hash: seen.json.hash, ...(comment ? { comment } : {}) });
     return r.status === 200 ? { code: EXIT.ok, json: r.json, text: `Done: ${String(r.json.state)}. Ledger record ${String(r.json.record)}.` } : refused(r);

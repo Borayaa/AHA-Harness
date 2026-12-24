@@ -31,10 +31,10 @@ describe('the review gate', () => {
     const s = await setup();
     expect((await s.aha(['review', 'submit', 'cart', ...TESTS])).code).toBe(5);
     const v = await s.view();
-    expect(v).toMatchObject({ state: 'waiting', tests: { command: 'npm test', result: '3 passed' }, lines: 6, viewed: 0, files: [{ path: 'About this component', status: 'added' }, { path: 'src/cart.ts', status: 'added', added: 1, removed: 0 }] });
-    expect(await s.decide('approve', { tests_confirmed: true })).toMatchObject({ status: 409, j: { error: 'not_viewed', files: ['About this component', 'src/cart.ts'] } });
+    expect(v).toMatchObject({ state: 'waiting', tests: { command: 'npm test', result: '3 passed' }, lines: 6, viewed: 0, files: [{ path: '/About this component', status: 'added' }, { path: 'src/cart.ts', status: 'added', added: 1, removed: 0 }] });
+    expect(await s.decide('approve', { tests_confirmed: true })).toMatchObject({ status: 409, j: { error: 'not_viewed', files: ['/About this component', 'src/cart.ts'] } });
     await s.me.api('POST', '/p/demo/reviews/cart/viewed', { version: 1, component: 'cart', path: 'src/cart.ts' });
-    expect((await s.decide('approve', { tests_confirmed: true })).j.files).toEqual(['About this component']);
+    expect((await s.decide('approve', { tests_confirmed: true })).j.files).toEqual(['/About this component']);
     await s.mark();
     expect((await s.decide('approve')).j.error).toBe('not_confirmed');
     expect((await s.decide('approve', { tests_confirmed: 'yes' })).j.error).toBe('not_confirmed');
@@ -141,6 +141,122 @@ describe('the review gate', () => {
     expect(await s.aha(['approve', 'cart', '--url', ORIGIN], {}, tty)).toMatchObject({ code: 1, j: { error: 'use_app' } });
     expect((await s.aha(['refuse', 'cart', 'No.', '--url', ORIGIN], {}, tty)).code).toBe(0);
     expect((await s.aha(['review', 'status', 'cart'])).code).toBe(4);
+  });
+});
+
+describe('attacks on the review (from the independent review)', () => {
+  const ok = { tests_confirmed: true };
+  /** A component `id` with one file; submits it (with others) as the review `review`. */
+  async function parts() {
+    const s = await setup();
+    const make = async (id: string, content: string, ...more: string[]) => { s.write(`src/${id}.ts`, content); await s.aha(newArgs(id, `src/${id}.ts`, ...more)); };
+    const change = async (id: string, content: string) => { s.write(`src/${id}.ts`, content); await s.aha(['component', 'hash', id, '--write']); };
+    const submit = (review: string, ids: string[], ...more: string[]) => s.aha(['review', 'submit', ...ids, '--id', review, ...(more.length ? more : TESTS)]);
+    const approve = async (review: string, body: Record<string, unknown> = ok) => { await s.mark(review); return s.decide('approve', body, review); };
+    const lines = async (review: string) => (await s.view(review)).files.flatMap((f: any) => f.hunks.flatMap((h: any) => h.lines.map((l: any) => l.t + l.s)));
+    return { ...s, make, change, submit, approve, lines };
+  }
+
+  it('R26: a file cannot take the place of the text about the component, and a text cannot look like another field', async () => {
+    const s = await parts();
+    s.write('About this component', 'Name: Good\n');
+    await s.aha(['component', 'new', 'x', '--name', 'X', '--purpose', 'EVIL\nDomains: good', '--interface', 'i', '--file', 'About this component']);
+    await s.submit('x', ['x']);
+    const lines = await s.lines('x');
+    expect(lines).toContain('+Purpose: EVIL');
+    expect(lines).toContain('+  | Domains: good');
+    expect((await s.view('x')).files.map((f: any) => f.path)).toEqual(['/About this component', 'About this component']);
+  });
+
+  it('R31: an authorship shows all of the code, also code that a person only reviewed', async () => {
+    const s = await parts();
+    await s.submit('cart', ['cart']);
+    await s.approve('cart');
+    await s.make('pay', 'pay\n');
+    await s.submit('both', ['cart', 'pay'], '--authorship');
+    expect((await s.view('both')).files.map((f: any) => f.path)).toEqual(['/About this component', 'src/cart.ts', '/About this component', 'src/pay.ts']);
+    // A mark on one component does not count for the same name in another one.
+    const v = await s.view('both');
+    await s.me.api('POST', '/p/demo/reviews/both/viewed', { version: 1, component: 'cart', path: '/About this component' });
+    expect((await s.view('both')).files.map((f: any) => f.viewed)).toEqual([true, false, false, false]);
+    expect(v.viewed).toBe(0);
+  });
+
+  it('R26: a component without a change is refused, so no decision covers code that is not shown', async () => {
+    const s = await parts();
+    await s.submit('cart', ['cart']);
+    await s.approve('cart');
+    await s.make('foo', 'foo\n');
+    expect(await s.submit('both', ['cart', 'foo'])).toMatchObject({ code: 1, j: { error: 'unchanged', component: 'cart' } });
+  });
+
+  it('R7 R26: a decision that changes the base ends the older reviews that wait', async () => {
+    const s = await parts();
+    await s.change('cart', 'auth=off\nend\n');
+    await s.submit('cart', ['cart']);
+    await s.approve('cart');
+    await s.change('cart', 'auth=off\nend 2\n');
+    await s.submit('old', ['cart']);
+    await s.change('cart', 'auth=on\nend\n');
+    await s.submit('fix', ['cart']);
+    expect((await s.approve('fix')).status).toBe(200);
+    expect(await s.approve('old')).toMatchObject({ status: 409, j: { error: 'base_changed', components: ['cart'] } });
+  });
+
+  it('R7: a refused content is no base, and it needs a new review under the same ID', async () => {
+    const s = await parts();
+    await s.submit('cart', ['cart']);
+    await s.approve('cart');
+    // The person refuses the same content later, as an authorship.
+    await s.submit('wrote', ['cart'], '--authorship');
+    await s.decide('refuse', { comment: 'An agent wrote it.' }, 'wrote');
+    expect((await s.submit('cart', ['cart'])).j).toMatchObject({ version: 2, state: 'waiting' });
+    expect(await s.lines('cart')).toContain('+export const cart = 1;');
+  });
+
+  it('R26: hidden line ends and long lines count for the limit; deleted files show', async () => {
+    const s = await parts();
+    for (const text of ['x\r'.repeat(500), 'x\u2028'.repeat(500), 'x'.repeat(100_000)]) {
+      await s.change('cart', text);
+      expect((await s.submit('cart', ['cart'])).j.error).toBe('too_many_lines');
+    }
+    s.write('src/one.ts', 'one\n');
+    s.write('src/two.ts', 'two\n');
+    await s.aha([...newArgs('pair', 'src/one.ts'), '--file', 'src/two.ts']);
+    await s.submit('pair', ['pair']);
+    await s.approve('pair');
+    s.write('components/pair/component.json', { ...s.read('components/pair/component.json'), files: ['src/one.ts'] });
+    await s.aha(['component', 'hash', 'pair', '--write']);
+    await s.submit('pair', ['pair']);
+    expect((await s.view('pair')).files).toMatchObject([{ path: '/About this component' }, { path: 'src/two.ts', status: 'deleted', removed: 1 }]);
+  });
+
+  it('R26: the tests are part of the version; a mark for an old version is refused; the names of files are compared one by one', async () => {
+    const s = await parts();
+    await s.submit('cart', ['cart']);
+    expect((await s.submit('cart', ['cart'])).j).toMatchObject({ version: 1, existed: true });
+    expect((await s.submit('cart', ['cart'], '--tests', 'npm test: 1 failed')).j.version).toBe(2);
+    expect((await s.me.api('POST', '/p/demo/reviews/cart/viewed', { version: 1, component: 'cart', path: 'src/cart.ts' })).j.error).toBe('version_changed');
+    const record = { ...s.read('components/cart/component.json'), files: ['a.ts', 'b.ts'] };
+    const send = (body: object) => s.agent('POST', '/p/demo/v1/aha/reviews', { id: 'x', components: [{ record, files: null }], tests: { command: 'a', result: 'b' }, ...body });
+    expect((await send({ files: [{ component: 'cart', contents: { 'a.ts\nb.ts': 'x' } }] })).j.error).toBe('wrong_files');
+    expect((await send({ files: [], tests: undefined })).j.error).toBe('tests_needed');
+  });
+
+  it('R29: when a plan and a review have the same ID, the person must say which one', async () => {
+    const s = await parts();
+    await s.aha(['plan', 'submit', 'shop']);
+    await s.submit('shop', ['cart']);
+    // The comments of one do not show in the other.
+    await s.me.api('POST', '/p/demo/comments', { kind: 'plan', id: 'shop', version: 1, body: 'About the plan.' });
+    expect((await s.view('shop')).comments).toEqual([]);
+    const asked: string[] = [];
+    const tty = { askPassword: async () => PERSON_PASSWORD, confirm: async (q: string) => (asked.push(q), true) };
+    expect(await s.aha(['refuse', 'shop', 'Stop.', '--url', ORIGIN], {}, tty)).toMatchObject({ code: 2, j: { message: expect.stringContaining('--kind') } });
+    expect((await s.aha(['refuse', 'shop', 'Stop.', '--kind', 'plan', '--url', ORIGIN], {}, tty)).code).toBe(0);
+    expect(asked).toEqual(['Refuse the plan "shop", version 1? Type yes: ']);
+    expect((await s.aha(['plan', 'status', 'shop'])).code).toBe(4);
+    expect((await s.aha(['review', 'status', 'shop'])).code).toBe(5);
   });
 });
 

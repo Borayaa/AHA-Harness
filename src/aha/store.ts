@@ -291,7 +291,7 @@ export class Aha {
     const actual = new Map<string, string | null>();
     for (const [i, r] of records.entries()) {
       const files = (value as Snapshot[])[i]!.files;
-      const same = Array.isArray(files) && files.every((f) => Array.isArray(f) && f.length === 2 && typeof f[0] === 'string' && typeof f[1] === 'string' && HASH_RE.test(f[1])) && files.map((f) => f[0]).sort().join('\n') === [...r.files].sort().join('\n');
+      const same = Array.isArray(files) && files.every((f) => Array.isArray(f) && f.length === 2 && typeof f[0] === 'string' && typeof f[1] === 'string' && HASH_RE.test(f[1])) && canonical(files.map((f) => f[0]).sort()) === canonical([...r.files].sort());
       actual.set(r.id, same ? await cardHash(r, files) : null);
     }
     const problems = checkRegistry(records, ledger, actual);
@@ -335,12 +335,15 @@ export class Aha {
   versions(kind: KindName, project: string, id: string): Row[] {
     return this.db.all(`SELECT version, hash, state, agent, note, at, person, decided_at FROM ${KINDS[kind].table} WHERE project = ? AND id = ? ORDER BY version`, project, id).map((v) => ({ ...v, at: iso(v.at), decided_at: iso(v.decided_at) }));
   }
-  /** A submitted version: the same content again gives the version that exists; new content replaces a waiting one. */
-  newVersion(kind: KindName, req: AhaRequest, id: string, hash: string, insert: (version: number) => void): HubResponse {
+  /**
+   * A submitted version: the same content again gives the version that exists; new content replaces a waiting one.
+   * `again` = an approved version does not count (a review whose record a later decision ended).
+   */
+  newVersion(kind: KindName, req: AhaRequest, id: string, hash: string, insert: (version: number) => void, again = false): HubResponse {
     const { table, name } = KINDS[kind];
     return this.write(() => {
       const last = this.db.all(`SELECT version, hash, state FROM ${table} WHERE project = ? AND id = ? ORDER BY version DESC LIMIT 1`, req.project, id)[0];
-      if (last && last.hash === hash) {
+      if (last && last.hash === hash && !(again && last.state === 'approved')) {
         if (last.state === 'changes' || last.state === 'refused') refuse(409, 'unchanged', `The person decided about this content already. Change the ${kind} first.`, { state: last.state });
         return ok({ kind: name.toLowerCase(), id, version: Number(last.version), hash, state: last.state, existed: true });
       }
