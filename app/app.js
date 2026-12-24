@@ -1,7 +1,7 @@
 // The app: the addresses, the inbox, the registry, and the keys.
 //   /app/  ·  /app/plan/<project>/<id>[/<version>]  ·  /app/review/<project>/<id>[/<version>]  ·  /app/registry/<project>
 import { api, attempt, signOut } from './api.js';
-import { toggle } from './comments.js';
+import { restoreDraft, toggle } from './comments.js';
 import { answers, dialog, fill, h, key, when } from './dom.js';
 import { planView } from './plan.js';
 import { reviewView } from './review.js';
@@ -11,6 +11,10 @@ let session = null;
 let keys = {};
 let current = null;
 let timer = 0;
+/** The version that the person reads. The page never moves to a newer one by itself. */
+let pinned = null;
+let loading = 0;
+let shown = '';
 
 function top(place) {
   const link = (href, text, name) => h('a', { href, 'aria-current': place === name ? 'page' : null }, text);
@@ -26,7 +30,7 @@ async function inbox() {
   const row = (w) => h('li', null, h('a', { href: `/app/${w.kind}/${w.project}/${w.id}`, 'data-nav': 'row', 'data-key': `${w.kind}/${w.project}/${w.id}` },
     h('span', { class: `kind ${w.kind}` }, w.kind), h('b', null, w.title), h('span', { class: 'meta' }, `${w.project} / ${w.id} · version ${w.version} from ${w.agent} · `, when(w.at))));
   const message = (m) => h('li', { tabindex: '-1', 'data-nav': 'row', 'data-key': `m${m.project}${m.id}`, class: 'message' }, h('p', { class: 'meta' }, `${m.project} · from ${m.sender ?? 'unknown'} · `, when(m.at)), h('p', { class: 'text' }, m.body),
-    h('button', { class: 'small', onclick: async () => { if (await attempt(() => api('POST', `/p/${m.project}/messages/read`, { ids: [m.id] }))) await load(); } }, 'Mark as read'));
+    h('button', { class: 'small', 'data-key': `b${m.project}${m.id}`, onclick: async () => { if (await attempt(() => api('POST', `/p/${m.project}/messages/read`, { ids: [m.id] }))) await load(); } }, 'Mark as read'));
   return { place: 'inbox', el: h('div', { class: 'one' }, h('h1', null, 'Inbox'),
     box.waiting.length ? h('ul', { class: 'list' }, box.waiting.map(row)) : h('p', { class: 'empty' }, 'No plan and no review waits for you. An agent sends one with "aha plan submit" or "aha review submit".'),
     missing.length ? h('ul', { class: 'problems' }, missing.map((t) => h('li', null, t))) : null,
@@ -45,37 +49,79 @@ async function registry(project) {
 
 async function subject(kind, project, id, version) {
   const base = `/p/${project}`;
-  const c = { kind, base, view: await api('GET', `${base}/${kind}s/${id}${version ? `?version=${version}` : ''}`), reload: (focus) => load(focus) };
+  const v = version ?? (pinned?.path === location.pathname ? pinned.version : undefined);
+  const c = { kind, base, view: await api('GET', `${base}/${kind}s/${id}${v ? `?version=${v}` : ''}`), reload: (focus) => load(focus) };
   document.title = `${c.view.title} · AHA`;
-  current = c;
-  return { place: '', ...(kind === 'plan' ? planView(c) : reviewView(c)) };
+  const page = kind === 'plan' ? planView(c) : reviewView(c);
+  const newest = c.view.versions.at(-1).version;
+  const go = async () => {
+    pinned = null;
+    await load();
+    scrollTo(0, 0);
+    (document.getElementById('changes') ?? main).focus();
+  };
+  if (!c.view.latest) {
+    page.el.prepend(h('p', { class: 'arrived', role: 'alert' }, `The newest version is ${newest}. You read version ${c.view.version}, and you cannot decide about it any more. `,
+      version ? h('a', { href: `/app/${kind}/${project}/${id}` }, 'Read the newest version') : h('button', { 'data-key': 'newest', onclick: go }, `Read version ${newest}`)));
+  }
+  return { place: '', ...page, subject: c };
 }
 
-/** Loads the page of the address and keeps the place of the reader. */
+/** Loads the page of the address and keeps the place of the reader. A fault keeps the page that is there. */
 async function load(focus) {
   clearTimeout(timer);
-  current = null;
-  const [, , name, project, id, version] = location.pathname.split('/');
-  const before = document.activeElement?.dataset?.key;
-  const scroll = scrollY;
-  const drafts = [...document.querySelectorAll('textarea[id], input[id][type=checkbox]')].map((e) => [e.id, e.type === 'checkbox' ? e.checked : e.value]);
+  const mine = ++loading;
+  const { pathname, search } = location;
+  const [, , name, project, id, version] = pathname.split('/');
   let page;
   try {
     if ((name === 'plan' || name === 'review') && project && id) page = await subject(name, project, id, version);
     else if (name === 'registry' && project) page = await registry(project);
     else page = await inbox();
   } catch (e) {
-    page = { place: '', el: h('div', { class: 'one' }, h('h1', null, 'This page did not load'), h('p', null, e.message), h('p', null, h('a', { href: '/app/' }, 'Go to the inbox'))) };
-    if (!e.status) console.error(e);
+    if (!('status' in e)) console.error(e);
+    if (mine !== loading) return;
+    if (shown === pathname + search) {
+      // Keep what the person reads, and say that it is old.
+      if (!document.getElementById('stale')) main.prepend(h('p', { id: 'stale', class: 'arrived', role: 'alert' }, 'This page is not up to date. ', h('button', { onclick: () => load() }, 'Try again')));
+      if (!current) again();
+      return;
+    }
+    page = { place: '', el: h('div', { class: 'one' }, h('h1', null, 'This page did not load'), h('p', null, e.message), h('p', { class: 'row' }, h('button', { class: 'main', onclick: () => load() }, 'Try again'), h('a', { href: '/app/' }, 'Go to the inbox'))) };
   }
+  if (mine !== loading) return; // a newer load runs
+  // Read the place and the drafts now, not before the request: the person could write in between.
+  const active = document.activeElement;
+  const place = { key: active?.dataset?.key, id: active?.id, from: active?.selectionStart, to: active?.selectionEnd, compose: !!active?.closest?.('.compose') };
+  const scroll = scrollY;
+  const say = document.getElementById('say')?.value;
+  const box = document.getElementById('confirm')?.checked;
+  const view = page.subject?.view;
+  current = page.subject ?? null;
   top(page.place);
   fill(main, page.el);
+  shown = pathname + search;
   keys = page.keys ?? {};
-  for (const [i, v] of drafts) { const e = document.getElementById(i); if (e) { if (e.type === 'checkbox') { if (v) e.click(); } else e.value = v; } }
-  const to = typeof focus === 'string' ? focus : before;
+  // A comment stays. The confirmation is only for exactly the content that the person read.
+  const field = document.getElementById('say');
+  if (say && field) field.value = say;
+  if (box && view && pinned?.path === pathname && pinned.hash === view.hash && pinned.version === view.version) document.getElementById('confirm')?.click();
+  pinned = view ? { path: pathname, version: view.version, hash: view.hash } : null;
+  if (current) restoreDraft(current);
   scrollTo(0, scroll);
-  if (to) { const el = main.querySelector(`[data-key="${CSS.escape(to)}"]`); el?.focus({ preventScroll: true }); if (typeof focus === 'string') el?.scrollIntoView({ block: 'start' }); }
-  if (page.refresh) timer = setTimeout(function again() { if (document.hidden || document.querySelector('dialog')) timer = setTimeout(again, 5000); else load(); }, 20000);
+  const byKey = (k) => main.querySelector(`[data-key="${CSS.escape(k)}"]`);
+  const to = typeof focus === 'string' ? byKey(focus) : place.compose ? document.querySelector('.compose textarea') : place.key ? byKey(place.key) : place.id ? document.getElementById(place.id) : null;
+  if (to) {
+    to.focus({ preventScroll: true });
+    if (to.tagName === 'TEXTAREA' && typeof place.from === 'number') to.setSelectionRange(place.from, place.to);
+    if (typeof focus === 'string') to.scrollIntoView({ block: 'start' });
+  }
+  if (page.refresh) again();
+}
+/** The inbox looks again each 20 seconds, also after a fault. */
+function again() {
+  clearTimeout(timer);
+  timer = setTimeout(() => (document.hidden || document.querySelector('dialog[open]') ? again() : load()), 20000);
 }
 
 function help() {
@@ -96,7 +142,7 @@ function step(d) {
 }
 
 document.addEventListener('keydown', (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog')) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
   if (e.target instanceof HTMLElement && e.target.matches('input:not([type=checkbox]), textarea, select')) {
     if (e.key === 'Escape') e.target.blur();
     return;
@@ -113,6 +159,12 @@ document.addEventListener('keydown', (e) => {
   f();
 });
 
-session = await api('GET', '/session');
+while (!session) {
+  try {
+    session = await api('GET', '/session');
+  } catch (e) {
+    await new Promise((next) => { fill(main, h('div', { class: 'one' }, h('h1', null, 'The app did not start'), h('p', null, e.message), h('p', null, h('button', { class: 'main', onclick: next }, 'Try again')))); });
+  }
+}
 await load();
 if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();

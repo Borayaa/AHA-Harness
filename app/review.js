@@ -3,8 +3,9 @@ import { api, attempt } from './api.js';
 import { compose, decisions, diffLines, rail } from './comments.js';
 import { answers, h, key, say, when } from './dom.js';
 
-/** The text about the component has a name that no real path can have. */
-const name = (f) => f.path.replace(/^\//, '');
+/** The text of the component about itself: the server gives it a name that no real path can have. The app gives it its own heading, so a file with a similar name is not the same. */
+const isCard = (f) => f.path.startsWith('/');
+const name = (f) => (isCard(f) ? `What "${f.component}" says about itself` : f.path);
 const fid = (f, i) => `f-${i}`;
 
 export function reviewView(c) {
@@ -15,12 +16,12 @@ export function reviewView(c) {
     const ok = await attempt(() => api('POST', `${c.base}/reviews/${v.id}/viewed`, { version: v.version, component: f.component, path: f.path, viewed: on }));
     if (!ok) return void c.reload();
     const next = on ? v.files.findIndex((x) => !x.viewed && x !== f) : -1;
-    await c.reload(next >= 0 ? fid(null, next) : null);
+    await c.reload(fid(null, next >= 0 ? next : v.files.indexOf(f)));
     say(on ? (next < 0 ? 'All files are viewed.' : 'Viewed. This is the next file.') : 'Not viewed.');
   };
   const file = (f, i) => h('section', { class: `file ${f.viewed ? 'viewed' : ''}`, id: fid(f, i), 'data-file': i, 'aria-label': name(f) },
-    h('div', { class: 'head', tabindex: '-1', 'data-nav': 'file', 'data-key': fid(f, i) }, h('h2', null, name(f)), h('span', { class: 'id' }, f.component), h('span', null, f.status, h('span', { class: 'plus' }, ` +${f.added}`), h('span', { class: 'minus' }, ` −${f.removed}`)),
-      waiting ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.viewed, onchange: (e) => mark(f, e.currentTarget.checked) }), 'Viewed ', key('v')) : null),
+    h('div', { class: 'head', tabindex: '-1', 'data-nav': 'file', 'data-key': fid(f, i) }, h('h2', { class: isCard(f) ? 'card' : 'filename' }, name(f)), isCard(f) ? null : h('span', { class: 'id' }, f.component), h('span', null, f.status, h('span', { class: 'plus' }, ` +${f.added}`), h('span', { class: 'minus' }, ` −${f.removed}`)),
+      waiting ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.viewed, 'data-key': `v-${i}`, onchange: (e) => mark(f, e.currentTarget.checked) }), 'Viewed ', key('v')) : null),
     f.viewed ? h('details', null, h('summary', null, 'Show again'), diffLines(f, `${i}`)) : diffLines(f, `${i}`));
   const at = (el) => {
     const box = el?.closest?.('[data-file]');
@@ -55,7 +56,7 @@ export function reviewView(c) {
       h('p', { class: 'progress' }, bar, h('b', null, `${v.viewed} / ${v.files.length} viewed`))),
     v.files.map(file),
     h('p', { class: 'hash' }, `The record counts only for this content: ${v.hash}`),
-    v.latest || v.state !== 'waiting' ? decisions(c, {
+    v.latest ? decisions(c, {
       text: v.authorship ? 'I wrote this code' : 'Record my review',
       body: () => (v.authorship ? { authorship_confirmed: true } : { tests_confirmed: true }),
       blocked: () => (left ? `${left} file${left > 1 ? 's are' : ' is'} not marked as viewed.` : confirm.checked ? null : v.authorship ? 'Confirm the authorship.' : 'Confirm the tests.'),

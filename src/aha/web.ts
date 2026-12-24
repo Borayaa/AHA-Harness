@@ -194,7 +194,8 @@ export async function appGate(request: Request, env: AhaEnv, o: { call: Call; pr
   const token = cookieToken(request);
   const session = token && password ? await sessionHash(token, password) : undefined;
 
-  if (path === '/app/signin' && request.method === 'POST') {
+  // The app signs in again without a new page, so no written text is lost.
+  if ((path === '/app/signin' || path === '/app/api/signin') && request.method === 'POST') {
     const next = nextPath(body.next);
     const wrong = await wrongPassword(request, env, body.password);
     if (wrong) {

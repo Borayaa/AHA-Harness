@@ -128,7 +128,7 @@ export async function gate(request: Request, env: Env): Promise<Response> {
   if (agent !== null && !AGENT.test(agent)) return reply(400, { error: 'bad_agent', message: 'X-Agent = 1-64 of A-Z a-z 0-9 . _ : @ / -' });
   // Messages to person:<id> are for a person. No agent may read them away or write as that person.
   // "aha" is the server itself: it sends the decisions of the person.
-  if (agent && (agent.startsWith('person:') || agent === 'aha')) return reply(400, { error: 'bad_agent', message: 'X-Agent must not be "aha" or start with "person:": these names are for the server and for people' });
+  if (agent && /^(person:|aha$)/i.test(agent)) return reply(400, { error: 'bad_agent', message: 'X-Agent must not be "aha" or start with "person:": these names are for the server and for people' });
   const envName = request.headers.get('x-env');
   if (envName !== null && !ENV.test(envName)) return reply(400, { error: 'bad_env', message: 'X-Env = 1-32 of a-z 0-9 -' });
   const call = (space: string, method: string, path: string, body?: unknown): Promise<Response> => {

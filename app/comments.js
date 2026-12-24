@@ -2,7 +2,7 @@
 import { api, attempt, decide } from './api.js';
 import { fill, h, key, say, when } from './dom.js';
 
-const place = (a) => [a.system, a.path && `${a.path.startsWith('/') ? `${a.component}: ${a.path.slice(1)}` : a.path}${a.line ? `:${a.line}${a.side === 'old' ? ' (old)' : ''}` : ''}`].filter(Boolean).join(' · ') || 'All of it';
+const place = (a) => [a.system, a.path && `${a.path.startsWith('/') ? `${a.component}, about itself` : a.path}${a.line ? `:${a.line}${a.side === 'old' ? ' (old)' : ''}` : ''}`].filter(Boolean).join(' · ') || 'All of it';
 
 /** @param {{kind: 'plan'|'review', view: any, base: string, reload: () => Promise<void>}} c */
 export function rail(c) {
@@ -12,7 +12,7 @@ export function rail(c) {
     h('p', { class: 'place' }, place(x.anchor), x.version !== c.view.version ? ` · version ${x.version}` : '', ' · ', when(x.at)),
     x.anchor.quote ? h('blockquote', null, x.anchor.quote) : null,
     h('p', { class: 'text' }, x.body),
-    c.view.state === 'waiting' ? h('button', { class: 'small', onclick: () => toggle(c, x) }, x.resolved ? 'Open again' : 'Resolve') : null);
+    c.view.state === 'waiting' ? h('button', { class: 'small', 'data-key': `r${x.id}`, onclick: () => toggle(c, x) }, x.resolved ? 'Open again' : 'Resolve') : null);
   return h('aside', { class: 'rail', 'aria-label': 'Comments' },
     h('h2', null, `Comments (${open.length} open)`),
     open.length ? h('ul', null, open.map(card)) : h('p', { class: 'quiet' }, c.view.state === 'waiting' ? ['Select a part and press ', key('c'), ' to comment.'] : 'No open comments.'),
@@ -22,15 +22,29 @@ export async function toggle(c, x) {
   if (await attempt(() => api('POST', `${c.base}/comments/${x.id}/resolve`, { resolved: !x.resolved }))) await c.reload();
 }
 
+/** The comment that the person writes now. It stays when the page loads again. */
+let draft = null;
+const subjectOf = (c) => `${c.kind}${c.base}/${c.view.id}`;
+export function restoreDraft(c) {
+  if (draft?.subject !== subjectOf(c)) return;
+  const { anchor, after, text } = draft;
+  compose(c, document.querySelector(`.body [data-key="${CSS.escape(after ?? '')}"]`) ?? document.querySelector('.title'), anchor, text);
+}
+
 /** Puts the box for a new comment after `el`. */
-export function compose(c, el, anchor) {
+export function compose(c, el, anchor, text = '') {
   document.querySelector('.compose')?.remove();
-  const input = h('textarea', { rows: '3', maxlength: '4000', required: true, 'aria-label': `Comment on ${place(anchor)}` });
-  const close = () => { box.remove(); el.focus?.(); };
+  draft = { subject: subjectOf(c), anchor, after: el.dataset.key, text };
+  const input = h('textarea', { rows: '3', maxlength: '4000', required: true, 'aria-label': `Comment on ${place(anchor)}`, oninput: () => { draft.text = input.value; } });
+  input.value = text;
+  let busy = false;
+  const close = () => { draft = null; box.remove(); el.focus?.(); };
   const send = async (e) => {
     e?.preventDefault();
-    if (!input.value.trim()) return;
+    if (busy || !input.value.trim()) return;
+    busy = true;
     const ok = await attempt(() => api('POST', `${c.base}/comments`, { kind: c.kind, id: c.view.id, version: c.view.version, anchor, body: input.value }));
+    busy = false;
     if (!ok) return;
     close();
     await c.reload();
@@ -58,10 +72,15 @@ export function decisions(c, approve) {
   const open = v.comments.filter((x) => !x.resolved).length;
   const input = h('textarea', { id: 'say', rows: '1', maxlength: '4000', placeholder: 'A comment for the agent' });
   const why = h('p', { class: 'why', id: 'why' });
+  let busy = false;
   const act = async (decision, what, extra) => {
+    if (busy) return;
     if (decision !== 'approve' && !open && !input.value.trim()) { say('Write a comment first, so that the agent knows why.', true); input.focus(); return; }
+    busy = true;
     const r = await decide(what, `${c.base}/${c.kind}s/${v.id}/decide`, { decision, version: v.version, hash: v.hash, comment: input.value.trim() || undefined, ...extra });
-    if (r) say(`${DONE[r.state]}. Ledger record ${r.record}.`);
+    busy = false;
+    if (r === 'cancelled') return;
+    if (r !== 'failed') say(`${DONE[r.state]}. Ledger record ${r.record}.`);
     await c.reload();
   };
   const yes = h('button', { class: 'main', 'data-act': 'approve', onclick: () => {

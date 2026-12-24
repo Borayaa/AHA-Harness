@@ -266,12 +266,13 @@ export class Aha {
 
   // ── The registry ─────────────────────────────────────────────────────────────────────────────────
 
-  registry(project: string): { records: ComponentRecord[]; broken: Set<string> } {
+  registry(project: string): { records: ComponentRecord[]; broken: Set<string>; hashes: Map<string, string | null> } {
     const rows = this.db.all('SELECT id, record, actual FROM aha_components WHERE project = ? ORDER BY id', project);
     const records = rows.map((r) => parse<ComponentRecord>(r.record));
     // Checked at each use, because a decision after the last snapshot can end a review or give one.
-    const problems = checkRegistry(records, this.records(project), new Map(rows.map((r) => [String(r.id), r.actual === null ? null : String(r.actual)])));
-    return { records, broken: new Set(problems.map((p) => p.component)) };
+    const hashes = new Map(rows.map((r) => [String(r.id), r.actual === null ? null : String(r.actual)]));
+    const problems = checkRegistry(records, this.records(project), hashes);
+    return { records, broken: new Set(problems.map((p) => p.component)), hashes };
   }
 
   /**
@@ -311,21 +312,21 @@ export class Aha {
     return { components: records.length, problems };
   }
 
-  /** What the ledger says about the content of each component now: who, which record, and if it is still valid. */
-  evidence(project: string, records: ComponentRecord[]): Record<string, { type: string; seq: number; person: string; at: string; valid: boolean }> {
+  /** What the ledger says about the content of each component: who, which record, and if it is still valid. `hashes` = the content as it is, not as a record says. */
+  evidence(project: string, ids: string[], hashes: Map<string, string | null>): Record<string, { type: string; seq: number; person: string; at: string; valid: boolean }> {
     const ledger = this.records(project);
-    return Object.fromEntries(records.flatMap((r) => {
-      const all = (['authorship', 'review'] as const).map((t) => evidenceFor(ledger, r.id, r.hash, t));
+    return Object.fromEntries(ids.flatMap((id) => {
+      const all = (['authorship', 'review'] as const).map((t) => evidenceFor(ledger, id, hashes.get(id) ?? '', t));
       const e = all.find((x) => x.state === 'valid') ?? all.find((x) => x.state === 'void');
-      return e && 'record' in e ? [[r.id, { type: e.record.type, seq: e.record.seq, person: e.record.person, at: e.record.at, valid: e.state === 'valid' }]] : [];
+      return e && 'record' in e ? [[id, { type: e.record.type, seq: e.record.seq, person: e.record.person, at: e.record.at, valid: e.state === 'valid' }]] : [];
     }));
   }
 
   /** R22: who owns what, by ID, file, domain or text. */
   private search(project: string, q: URLSearchParams) {
-    const { records, broken } = this.registry(project);
+    const { records, broken, hashes } = this.registry(project);
     const by = (n: string) => q.get(n) ?? undefined;
-    const evidence = this.evidence(project, records);
+    const evidence = this.evidence(project, records.map((r) => r.id), hashes);
     return findComponents(records, { id: by('id'), file: by('file'), domain: by('domain'), text: by('q') }).map((r) => ({ ...r, evidence: evidence[r.id] ?? null, valid: !broken.has(r.id), message_to: r.owner && !broken.has(r.id) ? `person:${r.owner}` : null }));
   }
 
@@ -417,7 +418,7 @@ export class Aha {
       spec: bundle.spec, notes: bundle.notes, check: this.check(project, bundle), comments: this.comments(project, 'plan', id),
       diff: from === undefined || from === version ? null : { from, ...lineDiff(textOf(this.row('plan', project, id, from)), textOf(p)) },
       text: textOf(p), parts_changed: this.partsChanged(project, p),
-      evidence: this.evidence(project, this.registry(project).records.filter((r) => bundle.plan.systems.some((s) => s.components.includes(r.id)))),
+      evidence: this.evidence(project, bundle.plan.systems.flatMap((s) => [...s.components, ...s.alternatives.map((x) => x.id)]), this.registry(project).hashes),
       build: build ? parse(build.v) : null,
     };
   }

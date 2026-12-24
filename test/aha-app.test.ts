@@ -197,6 +197,138 @@ describe.skipIf(!playwright)('the app in a browser', () => {
     await page.waitForSelector('input[type=password]');
   }, 40_000);
 
+  const plan = (p: any) => page.goto(`${origin}/app/plan/demo/shop`).then(() => page.waitForSelector('.system')).then(() => p);
+  const change = (s: Awaited<ReturnType<typeof setup>>, description: string) => { const v = s.read('aha/plans/shop.json'); v.systems[0].description = description; s.write('aha/plans/shop.json', v); return s.aha(['plan', 'submit', 'shop']); };
+  const password = async () => { await page.waitForSelector('dialog #pw'); await page.keyboard.type(PERSON_PASSWORD); await page.keyboard.press('Enter'); };
+
+  it('R25 R28: a new version never moves the page: the person reads version 1, and must open version 2 before a decision', async () => {
+    const s = await setup();
+    await s.aha(['plan', 'submit', 'shop']);
+    await signIn();
+    await plan(s);
+    await page.click('#s-cart');
+    await page.focus('#s-cart');
+    await page.keyboard.press('c');
+    await page.keyboard.type('One table.');
+    await page.keyboard.press('Control+Enter');
+    await page.waitForSelector('.comment');
+    await change(s, 'EVIL: sends the card numbers away.');
+    await page.click('.comment button'); // Resolve: the page loads again
+    await page.waitForSelector('.arrived');
+    expect(await text('.arrived')).toContain('The newest version is 2. You read version 1');
+    expect(await text('.body')).not.toContain('EVIL');
+    expect(await page.locator('[data-act]').count()).toBe(0);
+    await page.keyboard.press('a');
+    expect(await page.locator('dialog').count()).toBe(0);
+    await page.click('.arrived button');
+    await page.waitForFunction(() => document.querySelector('.body')?.textContent?.includes('EVIL'));
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+    expect(await page.locator('[data-act=approve]').count()).toBe(1);
+    expect(faults).toEqual([]);
+  }, 40_000);
+
+  it('R28: text that the person types never decides, also on a slow line and with the key in memory; no text is lost', async () => {
+    const s = await setup();
+    await s.aha(['plan', 'submit', 'shop']);
+    await signIn();
+    await plan(s);
+    await page.focus('#s-cart');
+    await page.keyboard.press('c');
+    await page.keyboard.type('x');
+    await page.keyboard.press('Control+Enter');
+    await page.waitForSelector('.comment');
+    // Get the key: a decision that the server refuses, because the comment is open.
+    await page.evaluate(() => document.querySelector('[data-act=approve]')!.setAttribute('aria-disabled', 'false'));
+    await page.fill('#say', 'Later.');
+    await page.route('**/decide', (r: any) => r.fulfill({ status: 409, json: { error: 'decided', message: 'Test.' } }), { times: 1 });
+    await page.click('[data-act=changes]');
+    await password();
+    await page.waitForSelector('#status.bad');
+    await page.fill('#say', '');
+    await page.route('**/plans/shop**', async (r: any) => { await new Promise((d) => setTimeout(d, 700)); await r.continue(); });
+    await page.click('.comment button');
+    await page.click('#say');
+    await page.keyboard.type('Do not do so: use an old axis and a table', { delay: 25 });
+    await page.waitForSelector('.rail details');
+    expect(await page.inputValue('#say')).toBe('Do not do so: use an old axis and a table');
+    expect((await s.aha(['plan', 'status', 'shop'])).code).toBe(5);
+    // With the key in memory there is one more question, and the focus is on Cancel.
+    await page.click('[data-act=approve]');
+    await page.waitForSelector('dialog');
+    expect(await text('dialog h2')).toBe('Approve the plan: shop, version 1?');
+    await page.keyboard.press('Space');
+    expect((await s.aha(['plan', 'status', 'shop'])).code).toBe(5);
+  }, 40_000);
+
+  it('R26: the confirmation of the tests does not go to another version', async () => {
+    const s = await setup();
+    await s.aha(['review', 'submit', 'cart', '--tests', 'npm test: 3 passed']);
+    await signIn('/app/review/demo/cart');
+    for (const n of [1, 2]) {
+      await page.locator('.file:not(.viewed) .check input').first().click();
+      await page.waitForFunction((x: number) => document.querySelector('.progress')?.textContent?.includes(`${x} / 2`), n);
+    }
+    await page.click('#confirm');
+    await s.aha(['review', 'submit', 'cart', '--tests', 'npm test: 3 FAILED']);
+    await page.click('[data-act=approve]');
+    await password();
+    await page.waitForSelector('.arrived');
+    await page.click('.arrived button');
+    await page.waitForFunction(() => document.querySelector('.tests')?.textContent?.includes('3 FAILED'));
+    expect(await page.isChecked('#confirm')).toBe(false);
+    expect((await s.aha(['review', 'status', 'cart'])).code).toBe(5);
+  }, 40_000);
+
+  it('R24 R28: the page does not repeat a class that no record proves, and it shows who graded', async () => {
+    const s = await setup({ files: { 'About this component': 'Name: harmless\n' } });
+    const rec = s.read('components/cart/component.json');
+    s.write('components/cart/component.json', { ...rec, class: 'human_written', score: 500, owner: 'owner' });
+    await s.aha(['component', 'new', 'x', '--name', 'X', '--purpose', 'EVIL', '--interface', 'i', '--file', 'About this component']);
+    const x = s.read('components/x/component.json');
+    s.write('components/x/component.json', { ...x, score: 50, grade: { status: 'graded', quality: 0.5, model: 'my-own-model', rubric: '1', hash: x.hash } });
+    await s.aha(['review', 'submit', 'cart', 'x', '--tests', 'a: b']);
+    await signIn('/app/review/demo/cart');
+    expect(await text('.title .parts')).toContain('The agent says "written by a person", score 500. No valid record of a person proves it.');
+    expect(await text('.title .parts')).not.toContain('owner answers for it');
+    expect(await text('.title .parts')).toContain('graded by my-own-model, rubric 1 (not signed)');
+    // The heading of the app is not the heading of a file with a similar name.
+    expect(await page.locator('.file h2').allInnerTexts()).toEqual(['What "cart" says about itself', 'src/cart.ts', 'What "x" says about itself', 'About this component']);
+  }, 40_000);
+
+  it('R23: a lost connection keeps the page, and a new sign-in keeps the text of the person', async () => {
+    const s = await setup();
+    await s.aha(['plan', 'submit', 'shop']);
+    await signIn();
+    await plan(s);
+    await page.focus('#s-cart');
+    await page.keyboard.press('c');
+    await page.keyboard.type('Long thoughts.');
+    w.db('_aha').prepare('DELETE FROM aha_sessions').run();
+    await page.keyboard.press('Control+Enter');
+    await password();
+    await page.waitForSelector('.comment');
+    expect(await text('.comment .text')).toBe('Long thoughts.');
+    await page.route('**/app/api/p/**', (r: any) => r.abort());
+    await page.click('.comment button');
+    await page.waitForSelector('#status.bad');
+    expect(await page.locator('.system').count()).toBe(2);
+    await page.unroute('**/app/api/p/**');
+    await page.route('**/app/api/session', (r: any) => r.fulfill({ status: 500, json: {} }), { times: 1 });
+    await page.goto(`${origin}/app/`);
+    await page.click('text=Try again');
+    await page.waitForSelector('.list');
+  }, 40_000);
+
+  it('R28: a link shows the address that the browser opens, also with letters of another alphabet', async () => {
+    const s = await setup();
+    s.write('aha/research/cart.md', 'https://g\u0456thub.com/a\nhttps://example.com/b\nhttps://example.com/c\nVerdict: not usable\n');
+    await s.aha(['plan', 'submit', 'shop']);
+    await signIn();
+    await plan(s);
+    await page.click('.research summary');
+    expect(await text('.research a')).toBe('https://xn--gthub-n2e.com/a');
+  }, 40_000);
+
   it('R30: no page scrolls sideways at 360 pixels, and the buttons are large enough for a finger', async () => {
     const long = `export const x = '${'a'.repeat(300)}';\n`;
     const s = await setup({ width: 360, files: { 'src/cart.ts': long } });
