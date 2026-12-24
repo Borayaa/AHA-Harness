@@ -56,7 +56,7 @@ describe('the registry record', () => {
     const has = (cls: 'open_source', score: number) => {
       const [lo, hi] = BANDS[cls];
       const quality = Math.min(1, Math.max(0, (score - lo) / (hi - lo)));
-      return checkComponent({ ...base, class: cls, score, grade: { status: 'graded', quality, model: 'm', rubric: '1' } }, []).some((x) => x.code === 'score_band');
+      return checkComponent({ ...base, class: cls, score, grade: { status: 'graded', quality, model: 'm', rubric: '1', hash: base.hash } }, []).some((x) => x.code === 'score_band');
     };
     for (const c of CLASSES) {
       const [lo, hi] = BANDS[c];
@@ -70,7 +70,7 @@ describe('the registry record', () => {
 
   it('R2: a score that does not agree with the quality of the grade fails', async () => {
     const base = (await cart()).read(REC);
-    const grade = { status: 'graded', quality: 0.5, model: 'm', rubric: '1' };
+    const grade = { status: 'graded', quality: 0.5, model: 'm', rubric: '1', hash: base.hash };
     expect(checkComponent({ ...base, score: scoreOf('ai_generated', 0.5), grade }, [])).toEqual([]);
     expect(checkComponent({ ...base, score: 99, grade }, []).map((x) => x.code)).toEqual(['score_band']);
     // Without a grade the score is the lowest of the class: nobody invents one.

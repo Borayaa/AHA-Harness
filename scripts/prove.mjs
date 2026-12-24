@@ -35,6 +35,7 @@ const BREAKS = [
   ['R28', 'src/aha/web.ts', "p.length >= MIN_PASSWORD && p !== (env.AGENT_HUB_TOKEN ?? '')", 'p.length >= 0'],
   ['R28', 'src/gate.ts', "if (agent && /^(person:|aha$)/i.test(agent))", 'if (false)'],
   ['R28', 'cli/hub.ts', 'if (c.io.env.CLAUDECODE !== undefined)', 'if (false)'],
+  ['R4', 'src/aha/grade.ts', "grade: { ...record.grade, status: 'ungraded' }", "grade: { ...record.grade }"],
   ['R31', 'src/aha/component.ts', "r.class === 'human_written' ? 'authorship' : 'review'", "r.class === 'human_written' ? 'review' : 'review'"],
 ];
 

@@ -5,7 +5,10 @@ import { parseArgs } from 'node:util';
 import { CLASSES, checkForm, findComponents, ID_RE, scoreOf, type ComponentRecord, type SourceClass } from '../src/aha/component.ts';
 import { visible } from '../app/text.js';
 import { FLOW } from './flow.ts';
+import { readFileSync } from 'node:fs';
+import { gradeComponent, readRubric } from '../src/aha/grade.ts';
 import { collect } from './evidence.ts';
+import { claudeGrader, MODEL } from './grader.ts';
 import { checkSource } from '../src/aha/source.ts';
 import { Repo, UserError } from './repo.ts';
 import { EXIT, list, need, text, type Command, type Io, type Result } from './types.ts';
@@ -19,6 +22,7 @@ export const HELP = `aha — the accountable flow
                                     --source <file> gives the evidence from a JSON file
   aha component show <id>
   aha component hash <id> [--write]  the content hash of the files now
+  aha component grade <id> [--again]   a model gives the score inside the band; needs ANTHROPIC_API_KEY
   aha component find [<text>] [--file <path>] [--domain <word>]   who owns what
   aha plan new <id> --spec <file> [--title …]
   aha plan check <id>               check aha/plans/<id>.json (offline)
@@ -46,7 +50,7 @@ Each command accepts --json. Exit codes: 0 passed or approved, 1 check failed or
 `;
 
 const OPTIONS = {
-  json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, write: { type: 'boolean' },
+  json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, write: { type: 'boolean' }, again: { type: 'boolean' },
   name: { type: 'string' }, purpose: { type: 'string' }, interface: { type: 'string' }, class: { type: 'string' },
   spec: { type: 'string' }, title: { type: 'string' }, note: { type: 'string' }, wait: { type: 'boolean' }, timeout: { type: 'string' }, version: { type: 'string' }, tests: { type: 'string' }, authorship: { type: 'boolean' }, id: { type: 'string' }, kind: { type: 'string' }, resolve: { type: 'boolean' },
   project: { type: 'string' }, url: { type: 'string' }, agent: { type: 'string' }, 'accept-key': { type: 'string' }, replace: { type: 'boolean' },
@@ -55,6 +59,10 @@ const OPTIONS = {
 } as const;
 
 const line = (r: ComponentRecord): string => `${r.id}\t${r.class}\t${r.score}${r.grade.status === 'ungraded' ? ' (ungraded)' : ''}\towner: ${r.owner ?? '-'}\t${r.name}`;
+
+/** The rubric comes from these guides of the harness, not from the project: an agent there cannot change it. */
+const GUIDES = ['06-code', '07-code-architecture', '08-clean-code'];
+const read = (u: URL) => readFileSync(u, 'utf8');
 
 const check: Command = async ({ repo }) => {
   const r = await repo.check(repo.config().project);
@@ -106,8 +114,27 @@ const component: Command = async (c) => {
     const r = repo.component(need(id, 'The ID'));
     const hash = await repo.hash(r, r.files);
     if (!hash) return { code: EXIT.failed, json: { ok: false, error: 'file_missing' }, text: 'A file of the component does not exist, or it is not a normal file.' };
-    if (c.opt.write && hash !== r.hash) repo.write(`components/${r.id}/component.json`, { ...r, hash });
+    if (c.opt.write && hash !== r.hash) repo.write(`components/${r.id}/component.json`, { ...r, hash, grade: { ...r.grade, status: 'ungraded' } }); // the grade was for the old content
     return { code: EXIT.ok, json: { id: r.id, hash, recorded: r.hash, changed: hash !== r.hash, written: !!c.opt.write && hash !== r.hash }, text: `${hash}${hash === r.hash ? '' : c.opt.write ? ' (written)' : ' (the record has an old hash; add --write)'}` };
+  }
+  if (sub === 'grade') {
+    const r = repo.component(need(id, 'The ID'));
+    if ((await repo.hash(r, r.files)) !== r.hash) throw new UserError('The hash in the record is old. Run "aha component hash --write" first.');
+    if (!r.files.length) throw new UserError('This component has no files here. Nothing can be graded.');
+    const key = c.io.env.ANTHROPIC_API_KEY;
+    if (!key) throw new UserError('The env var ANTHROPIC_API_KEY is not set. The grader needs it.');
+    const guides = GUIDES.map((name) => ({ name, text: read(new URL(`../docs/guides/${name}.md`, import.meta.url)) }));
+    const rubric = await readRubric(guides);
+    // The same content, rubric and model again would only give another random number.
+    if (r.grade.status === 'graded' && r.grade.rubric === rubric.version && r.grade.model === MODEL && r.grade.hash === r.hash && !c.opt.again) return { code: EXIT.ok, json: { ...r, error: null }, text: `${line(r)}\nThe component has a grade for this content. Use --again to repeat it.` };
+    const files = r.files.map((path) => ({ path, content: new TextDecoder().decode(repo.bytes(path)!) }));
+    const { record: graded, error, reasons } = await gradeComponent({ record: r, files, rubric }, claudeGrader(c.io.fetch, key), c.io.now());
+    // The model can take minutes. Another command could change the record in that time: only the grade is ours.
+    const now = repo.component(r.id);
+    if (now.hash !== r.hash || now.class !== r.class) throw new UserError('The component changed while the grader worked. Nothing is written. Grade it again.');
+    const record = { ...now, score: graded.score, grade: graded.grade };
+    repo.write(`components/${r.id}/component.json`, record);
+    return { code: error ? EXIT.failed : EXIT.ok, json: { ...record, error, reasons }, text: error ? `${error} The last score stays, and the component is ungraded.\n${line(record)}` : `${line(record)}\n${rubric.criteria.map((k) => `${k.name}: ${reasons[k.id] ?? ''}`).join('\n')}` };
   }
   if (sub === 'find') {
     const all = await repo.check(repo.config().project);
@@ -117,7 +144,7 @@ const component: Command = async (c) => {
     const found = findComponents(good, { text: id, file: file === undefined ? undefined : repo.toRoot(c.io.cwd, file), domain: list(c, 'domain')[0] });
     return { code: found.length ? EXIT.ok : EXIT.failed, json: { components: found.map((r) => ({ ...r, valid: !failed.has(r.id) })) }, text: found.length ? `${found.map((r) => (failed.has(r.id) ? `NOT VALID (run "aha check")\t${line(r)}` : line(r))).join('\n')}\nTo ask an owner: send a hub message to "person:<owner>" (POST /v1/messages).` : 'No component agrees.' };
   }
-  throw new UserError('Use: aha component new|show|hash|find.');
+  throw new UserError('Use: aha component new|show|hash|find|grade.');
 };
 
 const COMMANDS: Record<string, Command> = { check, component, ...FLOW };
