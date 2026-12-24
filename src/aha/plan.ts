@@ -1,7 +1,7 @@
 // The plan of a build and its check (R5, R9 to R12, R25). A pure module: `aha plan check` and the Worker run the same
 // code. The class and the score of a component come from the registry, never from the plan.
 import { canonical, hashOf, isObj, safePath } from './canon.ts';
-import { ID_RE, isAccountable, type ComponentRecord, type SourceClass } from './component.ts';
+import { ID_RE, isAccountable, type ComponentRecord, type Grade, type SourceClass } from './component.ts';
 
 /** R10: the order of the steps. A lower step wins when it fits. */
 export const STEPS: Record<number, string> = {
@@ -116,8 +116,8 @@ export interface SystemView extends Omit<System, 'components' | 'alternatives'> 
   step_name: string;
   verdict: Verdict | null;
   sources: string[];
-  components: { id: string; name: string; class: SourceClass | null; score: number | null; owner: string | null; ungraded: boolean }[];
-  alternatives: { id: string; instead_of: string; class: SourceClass | null; score: number | null }[];
+  components: { id: string; name: string; class: SourceClass | null; score: number | null; owner: string | null; grade: Grade | null }[];
+  alternatives: { id: string; instead_of: string; class: SourceClass | null; score: number | null; owner: string | null; grade: Grade | null }[];
 }
 export interface PlanCheck { ok: boolean; problems: PlanProblem[]; requirements: { id: string; systems: string[] }[]; systems: SystemView[] }
 
@@ -187,8 +187,8 @@ export function checkPlan(b: Bundle, registry: ComponentRecord[], broken: Set<st
     };
     return {
       ...s, step_name: STEPS[s.step]!, ...n,
-      components: s.components.map((id) => ({ id, name: reg.get(id)?.name ?? id, ...face(id), owner: reg.get(id)?.owner ?? null, ungraded: reg.get(id)?.grade.status === 'ungraded' })),
-      alternatives: s.alternatives.map((a) => ({ ...a, ...face(a.id) })),
+      components: s.components.map((id) => ({ id, name: reg.get(id)?.name ?? id, ...face(id), owner: reg.get(id)?.owner ?? null, grade: reg.get(id)?.grade ?? null })),
+      alternatives: s.alternatives.map((a) => ({ ...a, ...face(a.id), owner: reg.get(a.id)?.owner ?? null, grade: reg.get(a.id)?.grade ?? null })),
     };
   });
   return { ok: !problems.length, problems, requirements: spec.ids.map((id) => ({ id, systems: systems.filter((s) => s.covers.includes(id)).map((s) => s.id) })), systems: views };

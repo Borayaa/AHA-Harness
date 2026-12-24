@@ -72,6 +72,6 @@ export async function asPerson<T>(c: Ctx, what: string, act: (call: PersonDoor) 
     headers['x-aha-key'] = String(key.json.key);
     return await act(call);
   } finally {
-    await send(c, `${base}/app/signout`, 'POST', headers, {}).catch(() => undefined);
+    await send(c, `${base}/app/api/signout`, 'POST', headers, {}).catch(() => undefined);
   }
 }

@@ -120,7 +120,7 @@ export function reviewView(host: Aha, project: string, id: string, q: URLSearchP
   });
   return {
     ...host.statusOf('review', r), title: r.title, note: r.note, agent: r.agent, at: iso(r.at), authorship: r.authorship === 1, tests: data.tests, lines: Number(r.lines), max_lines: MAX_LINES,
-    latest: Number(r.version) === Number(versions.at(-1)!.version), versions, components: data.components.map((c) => c.record), files, viewed: files.filter((f) => f.viewed).length, comments: host.comments(project, 'review', id),
+    latest: Number(r.version) === Number(versions.at(-1)!.version), versions, components: data.components.map((c) => c.record), evidence: host.evidence(project, data.components.map((c) => c.id), new Map(data.components.map((c) => [c.id, c.hash]))), files, viewed: files.filter((f) => f.viewed).length, comments: host.comments(project, 'review', id),
   };
 }
 

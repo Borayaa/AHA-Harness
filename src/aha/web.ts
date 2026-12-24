@@ -194,7 +194,8 @@ export async function appGate(request: Request, env: AhaEnv, o: { call: Call; pr
   const token = cookieToken(request);
   const session = token && password ? await sessionHash(token, password) : undefined;
 
-  if (path === '/app/signin' && request.method === 'POST') {
+  // The app signs in again without a new page, so no written text is lost.
+  if ((path === '/app/signin' || path === '/app/api/signin') && request.method === 'POST') {
     const next = nextPath(body.next);
     const wrong = await wrongPassword(request, env, body.password);
     if (wrong) {
@@ -208,7 +209,7 @@ export async function appGate(request: Request, env: AhaEnv, o: { call: Call; pr
     return isJson ? json(200, { person: PERSON, hours: SESSION_MS / 3600_000 }, cookie) : new Response(null, { status: 303, headers: { location: next, ...BASE, ...cookie } });
   }
   const valid = session ? (await store(env, 'person', 'GET', '/session', { session })).ok : false;
-  if (path === '/app/signout' && request.method === 'POST') {
+  if (path === '/app/api/signout' && request.method === 'POST') {
     if (session) await store(env, 'door', 'DELETE', '/session', { session });
     return json(200, { ok: true }, { 'set-cookie': `${COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0` });
   }
@@ -255,14 +256,18 @@ async function appApi(request: Request, env: AhaEnv, o: { call: Call; projects: 
     const res = await store(env, 'person', 'GET', '/inbox', { session });
     return json(res.status, { ...((await res.json()) as object), ...(await personMessages(o.call, await o.projects())) });
   }
+  if (path === '/session' && request.method === 'GET') {
+    const res = await store(env, 'person', 'GET', '/session', { session });
+    return json(res.status, { ...((await res.json()) as object), projects: await o.projects() });
+  }
   // /p/<project>/… : one project.
   const m = /^\/p\/([a-z0-9][a-z0-9-]{0,39})(\/.*)$/.exec(path);
-  if (!m && path !== '/session') return json(404, { error: 'not_found', message: 'There is no such address.' });
-  const project = m?.[1] ?? '';
-  if (m && !(await o.projects()).includes(project)) return json(404, { error: 'unknown_project', message: 'There is no such project.' });
-  if (m?.[2] === '/messages/read' && r.write) return clean(await o.call(project, 'POST', '/v1/messages/read', { ids: Array.isArray(body.ids) ? body.ids.slice(0, 500) : [] }, { 'x-hub-agent': `person:${PERSON}` }));
+  if (!m) return json(404, { error: 'not_found', message: 'There is no such address.' });
+  const project = m[1]!;
+  if (!(await o.projects()).includes(project)) return json(404, { error: 'unknown_project', message: 'There is no such project.' });
+  if (m[2] === '/messages/read' && r.write) return clean(await o.call(project, 'POST', '/v1/messages/read', { ids: Array.isArray(body.ids) ? body.ids.slice(0, 500) : [] }, { 'x-hub-agent': `person:${PERSON}` }));
   const key = request.headers.get('x-aha-key');
-  const res = await store(env, 'person', request.method, `${m?.[2] ?? path}${r.search}`, { project, session, key: key ? await tokenHash(key) : undefined, body: r.write ? body : undefined });
+  const res = await store(env, 'person', request.method, `${m[2]!}${r.search}`, { project, session, key: key ? await tokenHash(key) : undefined, body: r.write ? body : undefined });
   if (r.write) await deliver(env, o.call);
   return clean(res);
 }
