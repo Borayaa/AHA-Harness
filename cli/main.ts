@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { CLASSES, checkForm, findComponents, ID_RE, scoreOf, type ComponentRecord, type SourceClass } from '../src/aha/component.ts';
 import { visible } from '../app/text.js';
 import { FLOW } from './flow.ts';
+import { report } from './report.ts';
 import { readFileSync } from 'node:fs';
 import { gradeComponent, readRubric } from '../src/aha/grade.ts';
 import { collect } from './evidence.ts';
@@ -32,6 +33,7 @@ export const HELP = `aha — the accountable flow
   aha review submit <component> [<component> …] --tests "<command>: <result>" [--id <id>] [--note …] [--wait]
   aha review submit <component> --authorship    ask the person to confirm that they wrote it
   aha review status <id> [--wait]
+  aha report [<plan>]               who answers for each line; with a plan also its tasks and the "Done when" checks
   aha ledger pull                   write the signed records of the server to git
 
 For the person (a decision asks for your password on your own terminal):
@@ -147,7 +149,7 @@ const component: Command = async (c) => {
   throw new UserError('Use: aha component new|show|hash|find|grade.');
 };
 
-const COMMANDS: Record<string, Command> = { check, component, ...FLOW };
+const COMMANDS: Record<string, Command> = { check, component, report, ...FLOW };
 
 export async function run(argv: string[], io: Io): Promise<number> {
   const json = argv.includes('--json');

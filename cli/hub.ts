@@ -37,12 +37,12 @@ export function projectOf(c: Ctx): string {
 }
 
 /** A request of an agent, with the hub password from AGENT_HUB_TOKEN. The address is --url, else AHA_URL, else HOST. */
-export async function hub(c: Ctx, method: string, path: string, body?: unknown): Promise<Answer> {
+export async function hub(c: Ctx, method: string, path: string, body?: unknown, api = '/v1/aha'): Promise<Answer> {
   const base = checkUrl(str(c.opt.url) ?? str(c.io.env.AHA_URL) ?? HOST);
   const token = str(c.io.env.AGENT_HUB_TOKEN);
   if (!token) throw new UserError('The env var AGENT_HUB_TOKEN is not set. Ask the owner for the hub password.');
   const agent = str(c.opt.agent) ?? str(c.io.env.AHA_AGENT) ?? 'aha-agent';
-  const r = await answer(await send(c, `${base}/p/${projectOf(c)}/v1/aha${path}`, method, { authorization: `Bearer ${token}`, 'x-agent': agent }, body));
+  const r = await answer(await send(c, `${base}/p/${projectOf(c)}${api}${path}`, method, { authorization: `Bearer ${token}`, 'x-agent': agent }, body));
   if (r.status === 401) throw new UserError('The hub password is wrong.');
   if (r.status === 429) throw new UserError('Too many wrong passwords. Wait, then try again.');
   if (r.status >= 500) throw new UserError(`The server has a fault: ${String(r.json.message ?? r.status)}`);
