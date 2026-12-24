@@ -202,6 +202,13 @@ its agents are named \`cloud-…\`). Each integrates into its OWN git branch, it
    \`POST /v1/messages {"to":"env:<other env>","body":"…"}\` gives every agent of that environment one copy.
 8. Who is online where, and what each side holds now: \`GET /v1/presence\`.
 
+## The hub itself
+- The source of this hub is https://github.com/Borayaa/AHA-Harness (public). Its rules are in \`AGENTS.md\`.
+- \`web/agent/\` in the EnglishBright repository is the old copy. Do not change it. Do not deploy it: a deploy from there puts
+  the old hub back. The script \`dev-deploy.sh\` of that repository deploys it too, so run that script with \`--skip-agent\`.
+- To change the hub: make a branch, add a test, run \`npm run typecheck && npm test\`, and open a pull request.
+- Deploy the hub only when the owner says so.
+
 ## Everybody
 - Board: \`GET /v1/board\`. Your queue: \`GET /v1/items?for=<role>&format=lines\`.
 - New work you find: \`POST /v1/items {"title":"…","context":"…","kind":"bug","priority":70}\`; order with \`blocked_by\`.

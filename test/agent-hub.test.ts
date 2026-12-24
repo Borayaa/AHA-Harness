@@ -582,6 +582,18 @@ describe('two environments (local + cloud)', () => {
     expect((await get('/v1/lines')).lines).toEqual([expect.objectContaining({ name: 'cloud', registered: false, tasks: { integrated: 0, done: 1 } })]);
   });
 
+  it('the guide names the source of the hub, the old copy and the deploy rule', async () => {
+    const { call } = setup();
+    const guide = (await call('GET', '/v1/guide')).text!;
+    const start = guide.indexOf('## The hub itself\n');
+    const end = guide.indexOf('## Everybody\n');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const section = guide.slice(start, end);
+    for (const s of ['https://github.com/Borayaa/AHA-Harness', '`web/agent/` in the EnglishBright repository is the old copy', '`--skip-agent`', 'Deploy the hub only when the owner says so.']) expect(section).toContain(s);
+    expect(section.match(/^## /gm)).toHaveLength(1); // the section is directly before "Everybody"
+  });
+
   it('the guide tells both environments the rules', async () => {
     const { call } = setup();
     const guide = (await call('GET', '/v1/guide')).text!;
