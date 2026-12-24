@@ -413,7 +413,7 @@ describe('only a person decides', () => {
     const s = await setup();
     const a = await s.person();
     const b = await s.person();
-    expect((await s.raw('/app/signout', { method: 'POST', headers: a.headers, body: '{}' })).headers.get('set-cookie')).toMatch(/Max-Age=0/);
+    expect((await s.raw('/app/api/signout', { method: 'POST', headers: a.headers, body: '{}' })).headers.get('set-cookie')).toMatch(/Max-Age=0/);
     expect((await a.api('GET', '/inbox')).status).toBe(401);
     expect((await b.api('GET', '/inbox')).status).toBe(200);
     s.env.AHA_PERSON_PASSWORD = 'another-long-password';

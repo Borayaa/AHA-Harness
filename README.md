@@ -38,3 +38,11 @@ Node 22.24 or later runs it directly. No build is necessary.
 - One review has 400 changed lines at most. Divide larger code into more components.
 - The person records the review in the app: each file marked, no open comment, the tests confirmed.
 - After it, `aha ledger pull` lifts the class to `human_reviewed`. With `--authorship`, the person confirms that they wrote the code (`human_written`).
+
+### The app
+
+- `npm run demo` starts the app with demo data on this computer only: http://localhost:8788/app/. It prints the password.
+- On the hub, the app is at `/app/`. A browser that opens the address of the hub goes there.
+- Press `?` to see the keys. The full flow works with the keyboard only.
+- The files are in `app/`. There is no framework and no build step. `app/dom.js` is the only place that makes elements.
+- `test/aha-app.test.ts` runs the app in a browser when Playwright is on the computer. Playwright is not a dependency.

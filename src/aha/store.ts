@@ -311,11 +311,22 @@ export class Aha {
     return { components: records.length, problems };
   }
 
+  /** What the ledger says about the content of each component now: who, which record, and if it is still valid. */
+  evidence(project: string, records: ComponentRecord[]): Record<string, { type: string; seq: number; person: string; at: string; valid: boolean }> {
+    const ledger = this.records(project);
+    return Object.fromEntries(records.flatMap((r) => {
+      const all = (['authorship', 'review'] as const).map((t) => evidenceFor(ledger, r.id, r.hash, t));
+      const e = all.find((x) => x.state === 'valid') ?? all.find((x) => x.state === 'void');
+      return e && 'record' in e ? [[r.id, { type: e.record.type, seq: e.record.seq, person: e.record.person, at: e.record.at, valid: e.state === 'valid' }]] : [];
+    }));
+  }
+
   /** R22: who owns what, by ID, file, domain or text. */
   private search(project: string, q: URLSearchParams) {
     const { records, broken } = this.registry(project);
     const by = (n: string) => q.get(n) ?? undefined;
-    return findComponents(records, { id: by('id'), file: by('file'), domain: by('domain'), text: by('q') }).map((r) => ({ ...r, valid: !broken.has(r.id), message_to: r.owner && !broken.has(r.id) ? `person:${r.owner}` : null }));
+    const evidence = this.evidence(project, records);
+    return findComponents(records, { id: by('id'), file: by('file'), domain: by('domain'), text: by('q') }).map((r) => ({ ...r, evidence: evidence[r.id] ?? null, valid: !broken.has(r.id), message_to: r.owner && !broken.has(r.id) ? `person:${r.owner}` : null }));
   }
 
   /** A hub message; the front door gives it to the space of the project (web.ts deliver). */
@@ -406,6 +417,7 @@ export class Aha {
       spec: bundle.spec, notes: bundle.notes, check: this.check(project, bundle), comments: this.comments(project, 'plan', id),
       diff: from === undefined || from === version ? null : { from, ...lineDiff(textOf(this.row('plan', project, id, from)), textOf(p)) },
       text: textOf(p), parts_changed: this.partsChanged(project, p),
+      evidence: this.evidence(project, this.registry(project).records.filter((r) => bundle.plan.systems.some((s) => s.components.includes(r.id)))),
       build: build ? parse(build.v) : null,
     };
   }
