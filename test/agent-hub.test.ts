@@ -5,7 +5,6 @@
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -14,6 +13,8 @@ import { ENDPOINTS, API_INDEX, PROJECT_ENDPOINTS } from '../src/spec';
 import { DEFAULT_PROJECT, REGISTRY, gate, presentedToken, projectInput, sameSecret, spaceOf } from '../src/gate';
 // @ts-expect-error plain ESM without types (web/agent/scripts)
 import { chunks, flowItems, linearItems, scrub } from '../scripts/seed-lib.mjs';
+// @ts-expect-error plain ESM without types (test/fixtures)
+import { flowsFixture } from './fixtures/flows.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
@@ -794,10 +795,9 @@ describe('seed builders', () => {
     expect(n).toBe(6);
   });
 
-  it('the committed Flow improvement tab gives every improvement and bug once, todo, with a context', () => {
-    const ctx = { window: {} as any };
-    runInNewContext(readFileSync(join(root, 'web/briefing/public/data.js'), 'utf8'), ctx);
-    const { items } = flowItems(ctx.window.BRIEFING.flows);
+  it('a generated Flow improvement tab (test/fixtures/flows.mjs) gives every improvement and bug once, todo, with a context', () => {
+    const { flows, ranks: rankedList } = flowsFixture(); // invented data: the real tab is in the private EnglishBright repository
+    const { items } = flowItems(flows, rankedList);
     const imp = items.filter((i: any) => i.kind === 'improvement');
     expect(imp.length).toBeGreaterThanOrEqual(300);
     expect(items.filter((i: any) => i.kind === 'bug').length).toBeGreaterThanOrEqual(80);
