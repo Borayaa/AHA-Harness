@@ -2,9 +2,12 @@
   "name": "aha-harness",
   "private": true,
   "type": "module",
+  "bin": { "aha": "cli/aha.ts" },
   "scripts": {
+    "aha": "node --disable-warning=ExperimentalWarning cli/aha.ts",
     "test": "vitest run",
     "typecheck": "tsc -p .",
+    "prove": "node scripts/prove.mjs",
     "deploy:dev": "wrangler deploy -c wrangler.jsonc --env dev"
   },
   "devDependencies": {

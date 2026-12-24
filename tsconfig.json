@@ -12,7 +12,9 @@
     "noEmit": true,
     "skipLibCheck": true,
     "verbatimModuleSyntax": true,
+    // Node runs the shared modules and the command directly, so their imports end in .ts.
+    "allowImportingTsExtensions": true,
     "isolatedModules": true
   },
-  "include": ["src/**/*.ts", "vendor/**/*.ts"]
+  "include": ["src/**/*.ts", "vendor/**/*.ts", "cli/**/*.ts"]
 }

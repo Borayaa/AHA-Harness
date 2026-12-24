@@ -1,0 +1,38 @@
+// Proves that the tests of the important requirements can fail (AGENTS.md rule 4). For each entry it copies the
+// repository to a temporary folder, breaks one line, and runs the tests of that requirement. They must fail.
+// Run: npm run prove [-- R6]
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** [requirement, file, exact text (one time in the file), the broken text] */
+const BREAKS = [
+  ['R6', 'src/aha/component.ts', "else if (e.state === 'none') bad(", "else if (e.state === 'none') void ("],
+  ['R6', 'src/aha/ledger.ts', 'ok = r.key === print && ', 'ok = true || '],
+  ['R7', 'src/aha/component.ts', "if (e.state === 'void') bad(", "if (e.state === 'void') void ("],
+  ['R31', 'src/aha/component.ts', "r.class === 'human_written' ? 'authorship' : 'review'", "r.class === 'human_written' ? 'review' : 'review'"],
+];
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const only = process.argv[2];
+let bad = 0;
+for (const [id, file, from, to] of BREAKS) {
+  if (only && only !== id) continue;
+  const dir = mkdtempSync(join(tmpdir(), 'aha-prove-'));
+  try {
+    cpSync(root, dir, { recursive: true, filter: (p) => !/[\\/](node_modules|\.git|\.wrangler)([\\/]|$)/.test(p.slice(root.length - 1)) });
+    symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'));
+    const text = readFileSync(join(dir, file), 'utf8');
+    if (text.split(from).length !== 2) throw new Error(`${id}: the text to break is not one time in ${file}: ${from}`);
+    writeFileSync(join(dir, file), text.replace(from, () => to));
+    const r = spawnSync(join(root, 'node_modules/.bin/vitest'), ['run', '-t', `\\b${id}\\b`], { cwd: dir, encoding: 'utf8' });
+    const failed = r.status !== 0 && /\d+ failed/.test(r.stdout);
+    if (!failed) bad++;
+    console.log(`${failed ? 'ok  ' : 'BAD '} ${id}: ${file}: ${from.slice(0, 60)} → the tests ${failed ? 'fail, as they must' : 'did NOT fail'}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+process.exitCode = bad ? 1 : 0;
