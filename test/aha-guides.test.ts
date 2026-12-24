@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const docs = join(dirname(fileURLToPath(import.meta.url)), '../docs');
-const TOPICS = ['06-code', '07-code-architecture', '08-clean-code'];
+const TOPICS = ['01-research', '02-communicate', '03-manage-a-project', '04-work-in-a-team', '05-lead', '06-code', '07-code-architecture', '08-clean-code', '09-design', '10-manage', '11-prototype'];
 
 describe('the guides', () => {
   it('R17: each topic has one report and one guide of 200 lines at most that links its report', () => {
