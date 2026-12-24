@@ -11,6 +11,7 @@ import { checkForm, checkRegistry, findComponents, type ComponentRecord, type Sn
 import { lineDiff } from './diff.ts';
 import { evidenceFor, fingerprint, makeKeys, signHead, signRecord, type LedgerRecord, type PublicKey, type RecordBody, type RecordType } from './ledger.ts';
 import { bundleForm, bundleHash, checkPlan, planParts, planText, type Bundle, type Part, type PlanCheck } from './plan.ts';
+import { markViewed, REVIEW_SCHEMA, reviewKind, reviewView, submitReview } from './reviews.ts';
 
 export const AHA_SPACE = '_aha';
 export const SESSION_MS = 12 * 3600_000;
@@ -58,13 +59,51 @@ export const refuse = (status: number, code: string, message: string, extra?: Re
   throw new Refusal(status, code, message, extra);
 };
 
+export const ID = /^[a-z0-9][a-z0-9-]{0,59}$/;
 export type Decision = 'approve' | 'changes' | 'refuse';
+/** What is different between a plan and a review when a person decides. */
+export interface Kind {
+  table: 'aha_plans' | 'aha_reviews';
+  name: string;
+  /** Refuses an approval when something is not ready. Runs two times: before the signature, and in the transaction. */
+  canApprove(host: Aha, project: string, row: Row, body: Record<string, unknown>): void;
+  approved?(host: Aha, project: string, row: Row): void;
+  record(decision: Decision, row: Row): RecordType;
+  subject(row: Row, decision: Decision): Partial<RecordBody['subject']>;
+  /** What the agent does next. */
+  next(id: string): Record<Decision, string>;
+  /** Checks where a comment belongs; the answer has only known fields. */
+  anchor(row: Row, a: Record<string, unknown>): Record<string, unknown>;
+}
+export type KindName = 'plan' | 'review';
+
+const planKind: Kind = {
+  table: 'aha_plans',
+  name: 'Plan',
+  canApprove(host, project, row) {
+    const changed = host.partsChanged(project, row);
+    if (changed.length) refuse(409, 'component_changed', `These components changed after the agent submitted the plan: ${changed.join(', ')}. Ask the agent to submit it again.`, { components: changed });
+    const check = host.check(project, parse<Bundle>(row.bundle));
+    if (!check.ok) refuse(409, 'check_failed', 'The check of this plan fails now. A component changed.', { problems: check.problems });
+  },
+  record: (decision) => (({ approve: 'plan_approved', changes: 'plan_changes', refuse: 'plan_refused' }) as const)[decision],
+  subject: () => ({}),
+  next: (id) => ({ approve: `Start the build: aha build start ${id}`, changes: `Change the plan. Then submit it again: aha plan submit ${id} --wait`, refuse: 'Do not build this plan.' }),
+  anchor(row, a) {
+    if (a.system === undefined) return {};
+    const system = str(a.system, 'anchor.system', 60);
+    if (!parse<Bundle>(row.bundle).plan.systems.some((s) => s.id === system)) refuse(422, 'invalid', 'The plan has no such system.');
+    return { system };
+  },
+};
+const KINDS: Record<KindName, Kind> = { plan: planKind, review: reviewKind };
+
 const STATE: Record<Decision, string> = { approve: 'approved', changes: 'changes', refuse: 'refused' };
 const ok = (json: unknown, status = 200): HubResponse => ({ status, json });
-const iso = (ms: unknown) => (typeof ms === 'number' ? new Date(ms).toISOString() : null);
-const parse = <T>(s: unknown): T => JSON.parse(String(s)) as T;
-const obj = (v: unknown): Record<string, unknown> => (isObj(v) ? v : refuse(400, 'bad_body', 'The body must be a JSON object.'));
-const str = (v: unknown, field: string, max: number, min = 1): string => {
+export const iso = (ms: unknown) => (typeof ms === 'number' ? new Date(ms).toISOString() : null);
+export const parse = <T>(s: unknown): T => JSON.parse(String(s)) as T;
+export const obj = (v: unknown): Record<string, unknown> => (isObj(v) ? v : refuse(400, 'bad_body', 'The body must be a JSON object.'));
+export const str = (v: unknown, field: string, max: number, min = 1): string => {
   if (typeof v !== 'string' || v.trim().length < min || v.length > max) refuse(422, 'invalid', `${field} must be a text of ${min} to ${max} characters.`, { field });
   return (v as string).trim();
 };
@@ -80,13 +119,13 @@ const decode = (s: string): string => {
 export class Aha {
   private waiters = new Set<() => void>();
   private queue: Promise<unknown> = Promise.resolve();
-  private db: Db;
-  private now: () => number;
+  readonly db: Db;
+  readonly now: () => number;
 
   constructor(db: Db, now: () => number = () => Date.now()) {
     this.db = db;
     this.now = now;
-    for (const stmt of AHA_SCHEMA.split(';').map((s) => s.trim()).filter(Boolean)) db.all(stmt);
+    for (const stmt of (AHA_SCHEMA + REVIEW_SCHEMA).split(';').map((s) => s.trim()).filter(Boolean)) db.all(stmt);
   }
 
   async handle(req: AhaRequest): Promise<HubResponse> {
@@ -112,7 +151,7 @@ export class Aha {
   }
 
   /** One transaction, then the waiting requests look again. */
-  private write<T>(fn: () => T): T {
+  write<T>(fn: () => T): T {
     const out = this.db.tx(fn);
     for (const f of [...this.waiters]) f();
     return out;
@@ -136,8 +175,10 @@ export class Aha {
       if (key === 'GET components' && !b) return ok({ components: this.search(req.project, req.query) });
       if (key === 'POST plans' && !b) return this.submitPlan(req);
       if (key === 'GET plans' && !b) return ok({ plans: this.db.all('SELECT id, MAX(version) AS version, title, state, at FROM aha_plans WHERE project = ? GROUP BY id ORDER BY at DESC LIMIT 200', req.project).map((r) => ({ ...r, at: iso(r.at) })) });
-      if (key === 'GET plans' && b && !c) return ok(req.query.get('full') ? this.planView(req.project, b, req.query) : this.status(req.project, b, req.query));
+      if (key === 'GET plans' && b && !c) return ok(req.query.get('full') ? this.planView(req.project, b, req.query) : this.status('plan', req.project, b, req.query));
       if (key === 'POST plans' && b && c === 'build') return this.build(req, b);
+      if (key === 'POST reviews' && !b) return submitReview(this, req);
+      if (key === 'GET reviews' && b && !c) return ok(req.query.get('full') ? reviewView(this, req.project, b, req.query) : this.status('review', req.project, b, req.query));
     }
     if (door === 'person') {
       const s = this.session(req);
@@ -149,9 +190,11 @@ export class Aha {
       if (key === 'GET plans' && b) return ok(this.planView(req.project, b, req.query));
       if (key === 'POST comments' && !b) return this.addComment(req, person);
       if (key === 'POST comments' && b && c === 'resolve') return this.resolve(req, Number(b));
-      if (key === 'POST plans' && b && c === 'decide') {
+      if (key === 'GET reviews' && b) return ok(reviewView(this, req.project, b, req.query));
+      if (key === 'POST reviews' && b && c === 'viewed') return ok(markViewed(this, req, b));
+      if ((key === 'POST plans' || key === 'POST reviews') && b && c === 'decide') {
         this.needKey(s, req);
-        return this.serial(() => this.decidePlan(req, b, person));
+        return this.serial(() => this.decide(a === 'plans' ? 'plan' : 'review', req, b, person));
       }
     }
     return refuse(404, 'not_found', `There is no endpoint ${req.method} ${req.path.replace(/^\/agent/, '/v1/aha')}.`);
@@ -205,7 +248,7 @@ export class Aha {
     if (!read()) this.db.all("INSERT OR IGNORE INTO aha_meta (k, v) VALUES ('ledger-key', ?)", JSON.stringify(await makeKeys()));
     return parse(read()!.v);
   }
-  private records(project: string): LedgerRecord[] {
+  records(project: string): LedgerRecord[] {
     return this.db.all('SELECT record FROM aha_ledger WHERE project = ? ORDER BY seq', project).map((r) => parse<LedgerRecord>(r.record));
   }
   private async ledgerOf(project: string) {
@@ -223,7 +266,7 @@ export class Aha {
 
   // ── The registry ─────────────────────────────────────────────────────────────────────────────────
 
-  private registry(project: string): { records: ComponentRecord[]; broken: Set<string> } {
+  registry(project: string): { records: ComponentRecord[]; broken: Set<string> } {
     const rows = this.db.all('SELECT id, record, actual FROM aha_components WHERE project = ? ORDER BY id', project);
     const records = rows.map((r) => parse<ComponentRecord>(r.record));
     // Checked at each use, because a decision after the last snapshot can end a review or give one.
@@ -237,7 +280,7 @@ export class Aha {
    * hash: nobody can put other text or other file names under a hash that a person reviewed. Each new content of a component that a person
    * answers for makes one message to that person (R22).
    */
-  private async putRegistry(project: string, value: unknown) {
+  async putRegistry(project: string, value: unknown) {
     if (!Array.isArray(value) || value.length > LIMIT.components) refuse(422, 'invalid', `Send {components: [{record, files: [[path, sha256], …]}, …]}, ${LIMIT.components} at most.`);
     if (!(value as unknown[]).every(isObj)) refuse(422, 'invalid', 'Each component must be {record, files}.');
     const all = (value as Snapshot[]).map((s) => s.record);
@@ -248,7 +291,7 @@ export class Aha {
     const actual = new Map<string, string | null>();
     for (const [i, r] of records.entries()) {
       const files = (value as Snapshot[])[i]!.files;
-      const same = Array.isArray(files) && files.every((f) => Array.isArray(f) && f.length === 2 && typeof f[0] === 'string' && typeof f[1] === 'string' && HASH_RE.test(f[1])) && files.map((f) => f[0]).sort().join('\n') === [...r.files].sort().join('\n');
+      const same = Array.isArray(files) && files.every((f) => Array.isArray(f) && f.length === 2 && typeof f[0] === 'string' && typeof f[1] === 'string' && HASH_RE.test(f[1])) && canonical(files.map((f) => f[0]).sort()) === canonical([...r.files].sort());
       actual.set(r.id, same ? await cardHash(r, files) : null);
     }
     const problems = checkRegistry(records, ledger, actual);
@@ -282,13 +325,35 @@ export class Aha {
 
   // ── Plans ────────────────────────────────────────────────────────────────────────────────────────
 
-  private plan(project: string, id: string, version?: number): Row {
+  /** One version of a plan or a review; the newest when none is given. */
+  row(kind: KindName, project: string, id: string, version?: number): Row {
     const row = version === undefined
-      ? this.db.all('SELECT * FROM aha_plans WHERE project = ? AND id = ? ORDER BY version DESC LIMIT 1', project, id)[0]
-      : this.db.all('SELECT * FROM aha_plans WHERE project = ? AND id = ? AND version = ?', project, id, version)[0];
-    return row ?? refuse(404, 'no_plan', `There is no plan "${id}"${version === undefined ? '' : ` with version ${version}`} in the project ${project}.`);
+      ? this.db.all(`SELECT * FROM ${KINDS[kind].table} WHERE project = ? AND id = ? ORDER BY version DESC LIMIT 1`, project, id)[0]
+      : this.db.all(`SELECT * FROM ${KINDS[kind].table} WHERE project = ? AND id = ? AND version = ?`, project, id, version)[0];
+    return row ?? refuse(404, `no_${kind}`, `There is no ${kind} "${id}"${version === undefined ? '' : ` with version ${version}`} in the project ${project}.`);
   }
-  private check(project: string, bundle: Bundle): PlanCheck {
+  versions(kind: KindName, project: string, id: string): Row[] {
+    return this.db.all(`SELECT version, hash, state, agent, note, at, person, decided_at FROM ${KINDS[kind].table} WHERE project = ? AND id = ? ORDER BY version`, project, id).map((v) => ({ ...v, at: iso(v.at), decided_at: iso(v.decided_at) }));
+  }
+  /**
+   * A submitted version: the same content again gives the version that exists; new content replaces a waiting one.
+   * `again` = an approved version does not count (a review whose record a later decision ended).
+   */
+  newVersion(kind: KindName, req: AhaRequest, id: string, hash: string, insert: (version: number) => void, again = false): HubResponse {
+    const { table, name } = KINDS[kind];
+    return this.write(() => {
+      const last = this.db.all(`SELECT version, hash, state FROM ${table} WHERE project = ? AND id = ? ORDER BY version DESC LIMIT 1`, req.project, id)[0];
+      if (last && last.hash === hash && !(again && last.state === 'approved')) {
+        if (last.state === 'changes' || last.state === 'refused') refuse(409, 'unchanged', `The person decided about this content already. Change the ${kind} first.`, { state: last.state });
+        return ok({ kind: name.toLowerCase(), id, version: Number(last.version), hash, state: last.state, existed: true });
+      }
+      const version = Number(last?.version ?? 0) + 1;
+      this.db.all(`UPDATE ${table} SET state = 'replaced' WHERE project = ? AND id = ? AND state = 'waiting'`, req.project, id);
+      insert(version);
+      return ok({ kind: name.toLowerCase(), id, version, hash, state: 'waiting' }, 201);
+    });
+  }
+  check(project: string, bundle: Bundle): PlanCheck {
     const { records, broken } = this.registry(project);
     return checkPlan(bundle, records, broken);
   }
@@ -306,46 +371,40 @@ export class Aha {
     if (!check.ok) refuse(422, 'check_failed', 'The plan check failed. The person did not get this plan.', { problems: check.problems });
     const parts = planParts(bundle, this.registry(req.project).records);
     const hash = await bundleHash(bundle, parts);
-    return this.write(() => {
-      const last = this.db.all('SELECT version, hash, state FROM aha_plans WHERE project = ? AND id = ? ORDER BY version DESC LIMIT 1', req.project, bundle.plan.id)[0];
-      if (last && last.hash === hash) {
-        if (last.state === 'changes' || last.state === 'refused') refuse(409, 'unchanged', 'The person decided about this content already. Change the plan first.', { state: last.state });
-        return ok({ id: bundle.plan.id, version: Number(last.version), hash, state: last.state, existed: true });
-      }
-      const version = Number(last?.version ?? 0) + 1;
-      this.db.all("UPDATE aha_plans SET state = 'replaced' WHERE project = ? AND id = ? AND state = 'waiting'", req.project, bundle.plan.id);
-      this.db.all("INSERT INTO aha_plans (project, id, version, hash, title, bundle, parts, note, state, agent, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)", req.project, bundle.plan.id, version, hash, bundle.plan.title, stored, JSON.stringify(parts), note, req.agent, this.now());
-      return ok({ id: bundle.plan.id, version, hash, state: 'waiting' }, 201);
-    });
+    return this.newVersion('plan', req, bundle.plan.id, hash, (version) => this.db.all(
+      "INSERT INTO aha_plans (project, id, version, hash, title, bundle, parts, note, state, agent, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)",
+      req.project, bundle.plan.id, version, hash, bundle.plan.title, stored, JSON.stringify(parts), note, req.agent, this.now()));
   }
 
-  private version(q: URLSearchParams, name = 'version'): number | undefined {
+  version(q: URLSearchParams, name = 'version'): number | undefined {
     const v = q.get(name);
     if (v === null) return undefined;
     return /^\d{1,6}$/.test(v) ? Number(v) : refuse(422, 'invalid', `${name} must be a number.`);
   }
 
   /** What the agent waits for: the state, and the message of the person when there is a decision. */
-  private status(project: string, id: string, q: URLSearchParams) {
-    const p = this.plan(project, id, this.version(q));
-    return { kind: 'plan', project, id, version: Number(p.version), hash: p.hash, state: p.state, message: p.message ?? null, person: p.person ?? null, decided_at: iso(p.decided_at) };
+  private status(kind: KindName, project: string, id: string, q: URLSearchParams) {
+    return this.statusOf(kind, this.row(kind, project, id, this.version(q)));
+  }
+  statusOf(kind: KindName, p: Row) {
+    return { kind, project: p.project, id: p.id, version: Number(p.version), hash: p.hash, state: p.state, message: p.message ?? null, person: p.person ?? null, decided_at: iso(p.decided_at) };
   }
 
   private planView(project: string, id: string, q: URLSearchParams) {
-    const p = this.plan(project, id, this.version(q));
+    const p = this.row('plan', project, id, this.version(q));
     const version = Number(p.version);
     const bundle = parse<Bundle>(p.bundle);
-    const versions: Row[] = this.db.all('SELECT version, hash, state, agent, note, at, person, decided_at FROM aha_plans WHERE project = ? AND id = ? ORDER BY version', project, id).map((v) => ({ ...v, at: iso(v.at), decided_at: iso(v.decided_at) }));
+    const versions = this.versions('plan', project, id);
     // The difference starts at the last version that the person decided about: a version that was only replaced could
     // hide a change from the person.
     const from = this.version(q, 'from') ?? versions.filter((v) => Number(v.version) < version && v.decided_at).map((v) => Number(v.version)).at(-1);
     const textOf = (r: Row) => planText(parse<Bundle>(r.bundle), parse<Part[]>(r.parts));
     const build = this.db.all('SELECT v FROM aha_meta WHERE k = ?', `build:${project}:${id}`)[0];
     return {
-      ...this.status(project, id, new URLSearchParams({ version: String(version) })),
+      ...this.statusOf('plan', p),
       title: p.title, summary: bundle.plan.summary, agent: p.agent, note: p.note, at: iso(p.at), latest: version === Number(versions.at(-1)!.version), versions,
       spec: bundle.spec, notes: bundle.notes, check: this.check(project, bundle), comments: this.comments(project, 'plan', id),
-      diff: from === undefined || from === version ? null : { from, ...lineDiff(textOf(this.plan(project, id, from)), textOf(p)) },
+      diff: from === undefined || from === version ? null : { from, ...lineDiff(textOf(this.row('plan', project, id, from)), textOf(p)) },
       text: textOf(p), parts_changed: this.partsChanged(project, p),
       build: build ? parse(build.v) : null,
     };
@@ -362,7 +421,7 @@ export class Aha {
     const b = obj(req.body);
     const hash = str(b.hash, 'hash', 100);
     if (b.components !== undefined) await this.putRegistry(req.project, b.components);
-    const p = this.plan(req.project, id);
+    const p = this.row('plan', req.project, id);
     // Two proofs: the state, and the signed record of the person in the ledger.
     const record = this.records(req.project).some((r) => r.type === 'plan_approved' && r.subject.kind === 'plan' && r.subject.id === id && r.subject.hash === p.hash);
     if (p.state !== 'approved' || !record) refuse(409, 'not_approved', `No person approved version ${p.version} of the plan. Its state is "${p.state}" (R13).`, { state: p.state, version: p.version });
@@ -385,38 +444,34 @@ export class Aha {
     return ok({ plan: id, version: Number(p.version), hash, tasks, before: before ? parse<{ tasks: unknown[] }>(before.v).tasks : [] });
   }
 
-  private async decidePlan(req: AhaRequest, id: string, person: string): Promise<HubResponse> {
+  private async decide(kind: KindName, req: AhaRequest, id: string, person: string): Promise<HubResponse> {
+    const k = KINDS[kind];
     const b = obj(req.body);
     const decision = b.decision as Decision;
-    if (!Object.hasOwn(STATE, String(decision))) refuse(422, 'invalid', 'decision = approve, changes or refuse.');
+    if (typeof decision !== 'string' || !Object.hasOwn(STATE, decision)) refuse(422, 'invalid', 'decision = approve, changes or refuse.');
     const comment = b.comment === undefined || b.comment === '' ? null : str(b.comment, 'comment', LIMIT.comment);
     /** Run before the signature and again in the transaction: the agent can submit a new version at any time. */
     const ready = () => {
-      const p = this.plan(req.project, id);
+      const p = this.row(kind, req.project, id);
       if (p.version !== b.version || p.hash !== b.hash) refuse(409, 'version_changed', `Version ${p.version} is the newest. Read it first. You decided about version ${String(b.version)}.`);
       if (p.state !== 'waiting') refuse(409, 'decided', `This version has a decision already: ${p.state}.`);
-      const open = this.comments(req.project, 'plan', id).filter((c) => !c.resolved);
+      const open = this.comments(req.project, kind, id).filter((c) => !c.resolved);
       if (decision === 'approve' && open.length) refuse(409, 'open_comments', `${open.length} comments are open. Resolve them, or ask for changes.`);
       if (decision !== 'approve' && !comment && !open.length) refuse(422, 'comment_needed', 'Write a comment, so that the agent knows what to change (R24).');
-      if (decision === 'approve') {
-        const changed = this.partsChanged(req.project, p);
-        if (changed.length) refuse(409, 'component_changed', `These components changed after the agent submitted the plan: ${changed.join(', ')}. Ask the agent to submit it again.`, { components: changed });
-        const check = this.check(req.project, parse<Bundle>(p.bundle));
-        if (!check.ok) refuse(409, 'check_failed', 'The check of this plan fails now. A component changed.', { problems: check.problems });
-      }
+      if (decision === 'approve') k.canApprove(this, req.project, p, b);
       return { p, open };
     };
     const { p } = ready();
-    const type = ({ approve: 'plan_approved', changes: 'plan_changes', refuse: 'plan_refused' } as const)[decision];
-    const record = await this.nextRecord(req.project, type, person, { kind: 'plan', id, version: Number(p.version), hash: String(p.hash) });
+    const type = k.record(decision, p);
+    const record = await this.nextRecord(req.project, type, person, { kind, id, version: Number(p.version), hash: String(p.hash), ...k.subject(p, decision) });
     return this.write(() => {
       const { open } = ready();
-      const next = { approve: `Start the build: aha build start ${id}`, changes: `Change the plan. Then submit it again: aha plan submit ${id} --wait`, refuse: 'Do not build this plan.' }[decision];
-      const message = this.message(`Plan "${id}", version ${p.version}: ${{ approve: 'approved', changes: 'the person asks for changes', refuse: 'refused' }[decision]}.`, comment, open, next, `aha plan status ${id} --json`);
+      const message = this.message(`${k.name} "${id}", version ${p.version}: ${{ approve: 'approved', changes: 'the person asks for changes', refuse: 'refused' }[decision]}.`, comment, open, k.next(id)[decision], `aha ${kind} status ${id} --json`);
       this.store(record);
-      this.db.all('UPDATE aha_plans SET state = ?, person = ?, decided_at = ?, message = ? WHERE project = ? AND id = ? AND version = ?', STATE[decision], person, this.now(), message, req.project, id, p.version);
-      this.send(req.project, String(p.agent), message, { aha: type, plan: id, version: p.version, hash: p.hash });
-      return ok({ id, version: Number(p.version), state: STATE[decision], record: record.seq });
+      if (decision === 'approve') k.approved?.(this, req.project, p);
+      this.db.all(`UPDATE ${k.table} SET state = ?, person = ?, decided_at = ?, message = ? WHERE project = ? AND id = ? AND version = ?`, STATE[decision], person, this.now(), message, req.project, id, p.version);
+      this.send(req.project, String(p.agent), message, { aha: type, [kind]: id, version: p.version, hash: p.hash });
+      return ok({ kind, id, version: Number(p.version), state: STATE[decision], record: record.seq });
     });
   }
   private store(record: LedgerRecord): void {
@@ -425,22 +480,18 @@ export class Aha {
 
   // ── Comments ─────────────────────────────────────────────────────────────────────────────────────
 
-  private comments(project: string, kind: string, ref: string) {
+  comments(project: string, kind: string, ref: string) {
     return this.db.all('SELECT * FROM aha_comments WHERE project = ? AND kind = ? AND ref = ? ORDER BY id', project, kind, ref)
       .map((c) => ({ id: Number(c.id), version: Number(c.version), anchor: parse<Record<string, unknown>>(c.anchor), body: String(c.body), person: String(c.person), at: iso(c.at), resolved: c.resolved_at !== null }));
   }
 
   private addComment(req: AhaRequest, person: string): HubResponse {
     const b = obj(req.body);
-    const kind = b.kind === 'plan' ? 'plan' : refuse(422, 'invalid', 'kind = plan.');
+    const kind = b.kind === 'plan' || b.kind === 'review' ? b.kind : refuse(422, 'invalid', 'kind = plan or review.');
     const ref = str(b.id, 'id', 60);
-    const p = this.plan(req.project, ref, Number(b.version));
+    const p = this.row(kind, req.project, ref, Number(b.version));
     const a = obj(b.anchor ?? {});
-    const anchor: Record<string, unknown> = {};
-    if (a.system !== undefined) {
-      anchor.system = str(a.system, 'anchor.system', 60);
-      if (!parse<Bundle>(p.bundle).plan.systems.some((s) => s.id === anchor.system)) refuse(422, 'invalid', 'The plan has no such system.');
-    }
+    const anchor = KINDS[kind].anchor(p, a);
     if (a.quote !== undefined) anchor.quote = str(a.quote, 'anchor.quote', 1000);
     const body = str(b.body, 'body', LIMIT.comment);
     return this.write(() => {
@@ -459,7 +510,7 @@ export class Aha {
   private message(head: string, comment: string | null, open: { anchor: Record<string, unknown>; body: string; version: number }[], next: string, more: string): string {
     const parts = open.map((c, i) => {
       const a = c.anchor;
-      const where = [a.system && `system ${a.system}`, a.file && `${a.file}${a.line ? `, line ${a.line}` : ''}`].filter(Boolean).join(', ');
+      const where = [a.system && `system ${a.system}`, a.path && `${a.path}${a.line ? `, ${a.side === 'old' ? 'old ' : ''}line ${a.line}` : ''}`].filter(Boolean).join(', ');
       return `${i + 1}. ${where ? `[${where}] ` : ''}${a.quote ? `"${a.quote}": ` : ''}${c.body}`;
     });
     const out = [head, ...(comment ? [comment] : []), ...parts, next].join('\n\n');
@@ -476,13 +527,14 @@ export class Aha {
    */
   private inbox(only: string | null) {
     const max = only ? 500 : 50;
-    const rows = this.db.all(
-      `SELECT * FROM (SELECT project, id, version, title, agent, at, ROW_NUMBER() OVER (PARTITION BY project ORDER BY at, id) AS n, COUNT(*) OVER (PARTITION BY project) AS total
-       FROM aha_plans WHERE state = 'waiting' AND (? IS NULL OR project = ?)) WHERE n <= ? ORDER BY at, project, id`, only, only, max);
-    const more = new Map(rows.filter((r) => Number(r.total) > max).map((r) => [String(r.project), Number(r.total) - max]));
+    const kinds = Object.keys(KINDS) as KindName[];
+    const rows = kinds.flatMap((kind) => this.db.all(
+      `SELECT * FROM (SELECT '${kind}' AS kind, project, id, version, title, agent, at, ROW_NUMBER() OVER (PARTITION BY project ORDER BY at, id) AS n, COUNT(*) OVER (PARTITION BY project) AS total
+       FROM ${KINDS[kind].table} WHERE state = 'waiting' AND (? IS NULL OR project = ?)) WHERE n <= ? ORDER BY at, project, id`, only, only, max));
+    const more = rows.filter((r) => Number(r.n) === max && Number(r.total) > max).map((r) => ({ kind: r.kind, project: r.project, count: Number(r.total) - max }));
     return {
-      waiting: rows.map((r) => ({ kind: 'plan', project: r.project, id: r.id, version: r.version, title: r.title, agent: r.agent, at: iso(r.at) })),
-      more: [...more].map(([project, count]) => ({ kind: 'plan', project, count })),
+      waiting: rows.sort((x, y) => Number(x.at) - Number(y.at)).map((r) => ({ kind: r.kind, project: r.project, id: r.id, version: r.version, title: r.title, agent: r.agent, at: iso(r.at) })),
+      more,
     };
   }
 }

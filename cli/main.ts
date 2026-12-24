@@ -20,13 +20,16 @@ export const HELP = `aha — the accountable flow
   aha plan submit <id> [--note …] [--wait]
   aha plan status <id> [--version <n>] [--wait]
   aha build start <plan>            needs the approval of a person; makes one hub task for each system
+  aha review submit <component> [<component> …] --tests "<command>: <result>" [--id <id>] [--note …] [--wait]
+  aha review submit <component> --authorship    ask the person to confirm that they wrote it
+  aha review status <id> [--wait]
   aha ledger pull                   write the signed records of the server to git
 
 For the person (a decision asks for your password on your own terminal):
   aha inbox                         what waits for you
   aha show <id>
-  aha open [<id>]                   the address in the app
-  aha approve <id> [--resolve]      --resolve also closes your open comments
+  aha open [<id>] [--kind review]   the address in the app
+  aha approve <plan> [--resolve]    --resolve also closes your open comments (a review: only in the app)
   aha changes <id> "<comment>"
   aha refuse <id> "<comment>"
 
@@ -40,7 +43,7 @@ Each command accepts --json. Exit codes: 0 passed or approved, 1 check failed or
 const OPTIONS = {
   json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, write: { type: 'boolean' },
   name: { type: 'string' }, purpose: { type: 'string' }, interface: { type: 'string' }, class: { type: 'string' },
-  spec: { type: 'string' }, title: { type: 'string' }, note: { type: 'string' }, wait: { type: 'boolean' }, timeout: { type: 'string' }, version: { type: 'string' }, resolve: { type: 'boolean' },
+  spec: { type: 'string' }, title: { type: 'string' }, note: { type: 'string' }, wait: { type: 'boolean' }, timeout: { type: 'string' }, version: { type: 'string' }, tests: { type: 'string' }, authorship: { type: 'boolean' }, id: { type: 'string' }, kind: { type: 'string' }, resolve: { type: 'boolean' },
   project: { type: 'string' }, url: { type: 'string' }, agent: { type: 'string' }, 'accept-key': { type: 'string' }, replace: { type: 'boolean' },
   file: { type: 'string', multiple: true }, domain: { type: 'string', multiple: true },
 } as const;

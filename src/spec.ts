@@ -78,6 +78,8 @@ export const AHA_ENDPOINTS: [string, string, string, string][] = [
   ['GET', '/v1/aha/plans', 'The plans of the project, the newest version of each.', ''],
   ['GET', '/v1/aha/plans/{id}', 'The state of a plan and the message of the person. Long-poll with wait.', 'version · wait≤25 · full=1 (everything that the person sees) · from=<version> (difference)'],
   ['POST', '/v1/aha/plans/{id}/build', 'Start the build. Refused (409) until a person approved exactly this content. Makes one task for each system.', '{hash, components?} → {tasks: [{id, system, state, existed}], dropped: [{id, system}]}'],
+  ['POST', '/v1/aha/reviews', 'Submit components for a review. Send every file of each component: the server makes the difference to the last content that a person read. 400 changed lines at most.', '{id, files: [{component, contents: {<path>: <text>}}], tests: {command, result}, authorship?, components?, note?} → {id, version, hash, state}'],
+  ['GET', '/v1/aha/reviews/{id}', 'The state of a review and the message of the person. Long-poll with wait.', 'version · wait≤25 · full=1 (everything that the person sees)'],
   ['GET', '/v1/aha/ledger', 'The signed records of the project, the public key and the signed end.', ''],
   ['GET', '/v1/aha/inbox', 'What waits for the person, in all projects.', 'project (up to 500 rows of one) → {waiting, more, messages, more_messages, failed}'],
 ];
@@ -230,6 +232,11 @@ A person approves a plan before agents build it. The command \`aha\` (repository
    4 = refused, 5 = still waiting (240 s at most; start it again).
 3. After a request for changes: change the plan and submit it again. One changed word needs a new approval.
 4. \`aha build start <id>\` makes one task for each system. Without the approval it is refused.
+5. Write the code. Register it: \`aha component new …\`. Its class is ai_generated, and no plan can use it yet.
+6. \`aha review submit <component> --tests "<command>: <result>" --wait\`. A person reads each file. 400 changed lines at most:
+   divide larger code into more components.
+7. After the review: \`aha ledger pull\` writes the signed record to git, and the class goes up. \`aha check\` must exit 0.
+   One changed byte makes the review void. Submit the component again.
 - You cannot approve: the hub password proves no person. Never ask a person for the app password. Never read it.
 - Before you change a component, find its owner (\`aha component find --file <path>\`) and ask: a message to \`person:<owner>\`.
 

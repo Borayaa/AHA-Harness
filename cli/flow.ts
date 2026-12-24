@@ -159,9 +159,28 @@ const inbox: Command = async (c) => {
   return { code: EXIT.ok, json: r.json, text: [...(out.length ? out : ['Nothing waits for you.']), ...more].join('\n') };
 };
 
-/** The newest version of the thing with this ID; a plan first. */
-async function find(c: Ctx, name: string): Promise<Answer> {
-  return hub(c, 'GET', `/plans/${name}?full=1`);
+type What = 'plan' | 'review';
+/** The plan or the review with this ID. When both exist, the person must say which one. */
+async function find(get: (path: string) => Promise<Answer>, c: Ctx, name: string): Promise<{ kind: What; r: Answer }> {
+  const asked = text(c, 'kind');
+  if (asked !== undefined && asked !== 'plan' && asked !== 'review') throw new UserError('--kind = plan or review.');
+  const kinds: What[] = asked ? [asked] : ['plan', 'review'];
+  const all = await Promise.all(kinds.map(async (kind) => ({ kind, r: await get(`/${kind}s/${name}`) })));
+  const found = all.filter((x) => x.r.status === 200);
+  if (found.length > 1) throw new UserError(`A plan and a review have the ID "${name}". Add --kind plan or --kind review.`);
+  return found[0] ?? all[0]!;
+}
+
+function reviewLines(j: Record<string, unknown>): string {
+  const files = j.files as { component: string; path: string; status: string; viewed: boolean; added: number; removed: number; hunks: { gap: number; lines: { t: string; a: number | null; b: number | null; s: string }[] }[] }[];
+  const tests = j.tests as { command: string; result: string } | null;
+  const comments = j.comments as { anchor: { path?: string; line?: number }; body: string; resolved: boolean }[];
+  return [
+    `Review ${String(j.id)}, version ${String(j.version)}: ${String(j.title)}${j.authorship ? ' (confirm the authorship)' : ''}`, `State: ${String(j.state)}. ${String(j.lines)} changed lines. ${String(j.viewed)} of ${files.length} files viewed.`,
+    ...(tests ? ['The agent says that it ran:', quoted(`${tests.command}\n${tests.result}`)] : []),
+    ...files.flatMap((f) => ['', `=== ${f.component}: ${f.path} (${f.status}, +${f.added} -${f.removed})${f.viewed ? ' [viewed]' : ''}`, ...f.hunks.flatMap((h) => [...(h.gap ? [`    … ${h.gap} lines without a change`] : []), ...h.lines.map((l) => `${String(l.b ?? l.a).padStart(5)} ${l.t} ${l.s}`)])]),
+    ...(comments.length ? ['', 'Comments:', ...comments.map((x) => `- [${x.resolved ? 'resolved' : 'open'}] ${x.anchor.path ? `${x.anchor.path}${x.anchor.line ? `:${x.anchor.line}` : ''}: ` : ''}${x.body}`)] : []),
+  ].join('\n');
 }
 
 /** Each line of an agent gets a mark, so its text cannot look like a line of this program. */
@@ -183,12 +202,12 @@ function planLines(j: Record<string, unknown>): string {
 }
 
 const show: Command = async (c) => {
-  const r = await find(c, id(c.args[0]));
-  return r.status === 200 ? { code: EXIT.ok, json: r.json, text: planLines(r.json) } : refused(r);
+  const { kind, r } = await find((path) => hub(c, 'GET', `${path}?full=1`), c, id(c.args[0]));
+  return r.status === 200 ? { code: EXIT.ok, json: r.json, text: kind === 'plan' ? planLines(r.json) : reviewLines(r.json) } : refused(r);
 };
 
 const open: Command = async (c) => {
-  const url = `${text(c, 'url') ?? HOST}/app/${c.args[0] ? `plan/${projectOf(c)}/${id(c.args[0])}` : ''}`;
+  const url = `${text(c, 'url') ?? HOST}/app/${c.args[0] ? `${text(c, 'kind') === 'review' ? 'review' : 'plan'}/${projectOf(c)}/${id(c.args[0])}` : ''}`;
   return { code: EXIT.ok, json: { url }, text: url };
 };
 
@@ -197,17 +216,39 @@ const decide = (decision: 'approve' | 'changes' | 'refuse'): Command => async (c
   const comment = c.args[1];
   if (decision !== 'approve' && !comment) throw new UserError(`Say why: aha ${decision} ${name} "<comment>".`);
   const project = projectOf(c);
-  return asPerson(c, `${{ approve: 'APPROVE', changes: 'Ask for changes to', refuse: 'REFUSE' }[decision]} the plan "${name}" of the project ${project}.`, async (call) => {
-    const at = `/p/${project}/plans/${name}`;
-    const seen = await call('GET', at);
+  return asPerson(c, `${{ approve: 'APPROVE', changes: 'Ask for changes to', refuse: 'REFUSE' }[decision]} "${name}" of the project ${project}.`, async (call) => {
+    const { kind, r: seen } = await find((path) => call('GET', `/p/${project}${path}`), c, name);
     if (seen.status !== 200) return refused(seen);
+    // R26: a person records a review only after each file is marked, and the marks are in the app.
+    if (kind === 'review' && decision === 'approve') return { code: EXIT.failed, json: { ok: false, error: 'use_app' }, text: `Read and record a review in the app: ${text(c, 'url') ?? HOST}/app/review/${project}/${name}` };
     // The person sees what the decision is about after the password and before the last question.
-    c.io.err(`${visible(planLines(seen.json))}\n`);
-    if (decision === 'approve' && !(await c.io.confirm(`Approve version ${String(seen.json.version)}? Type yes: `))) return { code: EXIT.failed, json: { ok: false, error: 'not_confirmed' }, text: 'Nothing changed.' };
+    c.io.err(`${visible(kind === 'plan' ? planLines(seen.json) : reviewLines(seen.json))}\n`);
+    if (!(await c.io.confirm(`${{ approve: 'Approve', changes: 'Ask for changes to', refuse: 'Refuse' }[decision]} the ${kind} "${name}", version ${String(seen.json.version)}? Type yes: `))) return { code: EXIT.failed, json: { ok: false, error: 'not_confirmed' }, text: 'Nothing changed.' };
     if (c.opt.resolve) for (const x of (seen.json.comments as { id: number; resolved: boolean }[]).filter((y) => !y.resolved)) await call('POST', `/p/${project}/comments/${x.id}/resolve`, { resolved: true });
-    const r = await call('POST', `${at}/decide`, { decision, version: seen.json.version, hash: seen.json.hash, ...(comment ? { comment } : {}) });
+    const r = await call('POST', `/p/${project}/${kind}s/${name}/decide`, { decision, version: seen.json.version, hash: seen.json.hash, ...(comment ? { comment } : {}) });
     return r.status === 200 ? { code: EXIT.ok, json: r.json, text: `Done: ${String(r.json.state)}. Ledger record ${String(r.json.record)}.` } : refused(r);
   });
 };
 
-export const FLOW: Record<string, Command> = { plan, build, ledger, inbox, show, open, approve: decide('approve'), changes: decide('changes'), refuse: decide('refuse') };
+const review: Command = async (c) => {
+  const [sub, ...rest] = c.args;
+  if (sub === 'status') return follow(c, 'reviews', id(rest[0]), text(c, 'version') ? Number(text(c, 'version')) : undefined);
+  if (sub !== 'submit') throw new UserError('Use: aha review submit|status.');
+  const names = rest.map((n) => id(n));
+  if (!names.length) throw new UserError('Name one component or more.');
+  const name = id(text(c, 'id') ?? names[0]);
+  const files = names.map((component) => ({ component, contents: Object.fromEntries(c.repo.component(component).files.map((path) => [path, readText(c, path)])) }));
+  const tests = text(c, 'tests');
+  const cut = tests?.indexOf(': ') ?? -1;
+  if (tests !== undefined && cut < 1) throw new UserError('--tests "<command>: <result>".');
+  if (!c.opt.authorship && tests === undefined) throw new UserError('Say which tests you ran: --tests "<command>: <result>".');
+  const r = await hub(c, 'POST', '/reviews', {
+    id: name, files, components: await c.repo.snapshot(), authorship: c.opt.authorship === true,
+    ...(tests ? { tests: { command: tests.slice(0, cut), result: tests.slice(cut + 2) } } : {}), ...(text(c, 'note') ? { note: text(c, 'note') } : {}),
+  });
+  if (r.status >= 300) return refused(r);
+  if (!c.opt.wait) return { code: r.json.state === 'waiting' ? EXIT.waiting : EXIT.ok, json: r.json, text: `Submitted version ${String(r.json.version)} of the review "${name}". A person must read it: aha review status ${name} --wait` };
+  return follow(c, 'reviews', name, Number(r.json.version));
+};
+
+export const FLOW: Record<string, Command> = { plan, build, review, ledger, inbox, show, open, approve: decide('approve'), changes: decide('changes'), refuse: decide('refuse') };
