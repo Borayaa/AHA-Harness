@@ -27,14 +27,20 @@ export const HASH_RE = /^sha256:[0-9a-f]{64}$/;
 /** The hash of any JSON value. */
 export const hashOf = (v: unknown): Promise<string> => sha256(canonical(v));
 
-/** The content hash of a component: every path with the hash of its bytes. The order of the files does not matter. */
-export async function contentHash(files: { path: string; content: string | Uint8Array }[]): Promise<string> {
+/** What a component says about itself. A person reads it together with the code, so the hash covers it. */
+export interface Card { name: string; purpose: string; interface: string; domains: string[] }
+
+/** The content hash of a component: its card, and every path with the hash of its bytes. The order does not matter. */
+export async function contentHash(card: Card, files: { path: string; content: string | Uint8Array }[]): Promise<string> {
   const rows = await Promise.all(files.map(async (f) => [f.path, await sha256(f.content)] as const));
   rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  return hashOf(rows);
+  return hashOf({ card: { name: card.name, purpose: card.purpose, interface: card.interface, domains: [...card.domains].sort() }, files: rows });
 }
 
 export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The value when it is a text, else an empty text. String() can crash on a hostile object. */
+export const asText = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 /** A path inside the repository: relative, with `/`, and no way out. */
 export function safePath(p: unknown): p is string {

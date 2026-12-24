@@ -5,7 +5,7 @@
   "interface": "limitedCheck(request, check, { site, kv?, now? }) → boolean | Response 429",
   "class": "ai_generated",
   "score": 0,
-  "hash": "sha256:a69d47db0da6554dff41f9bd322eeeca1ca99f6ebc5aaa4edd85f5120a734c03",
+  "hash": "sha256:a94a049209a404d2cc12e55535bb9919b8fa3011bbb37a76fce561eba17d44f0",
   "owner": null,
   "domains": [
     "security",

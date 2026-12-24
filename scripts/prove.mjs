@@ -12,12 +12,17 @@ const BREAKS = [
   ['R6', 'src/aha/component.ts', "else if (e.state === 'none') bad(", "else if (e.state === 'none') void ("],
   ['R6', 'src/aha/ledger.ts', 'ok = r.key === print && ', 'ok = true || '],
   ['R7', 'src/aha/component.ts', "if (e.state === 'void') bad(", "if (e.state === 'void') void ("],
+  ['R7', 'src/aha/component.ts', "} else if (r.hash !== hash) bad(", "} else if (r.hash !== hash) void ("],
+  ['R6', 'src/aha/ledger.ts', 'if (r.project !== project)', 'if (false)'],
+  ['R6', 'src/aha/ledger.ts', 'if (!ended) problems.push', 'if (false) problems.push'],
   ['R31', 'src/aha/component.ts', "r.class === 'human_written' ? 'authorship' : 'review'", "r.class === 'human_written' ? 'review' : 'review'"],
 ];
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const only = process.argv[2];
 let bad = 0;
+// The tests must pass before a break can prove anything.
+if (spawnSync(join(root, 'node_modules/.bin/vitest'), ['run'], { cwd: root }).status !== 0) throw new Error('The tests fail without a break. Repair them first.');
 for (const [id, file, from, to] of BREAKS) {
   if (only && only !== id) continue;
   const dir = mkdtempSync(join(tmpdir(), 'aha-prove-'));

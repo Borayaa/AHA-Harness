@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { afterEach } from 'vitest';
 import { run, type Io } from '../cli/main';
 import { hashOf } from '../src/aha/canon';
-import { makeKeys, signRecord, type LedgerRecord, type RecordBody } from '../src/aha/ledger';
+import { makeKeys, signHead, signRecord, type LedgerRecord, type RecordBody } from '../src/aha/ledger';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -48,6 +48,6 @@ export async function signer(projectId = 'demo') {
     records.push(r);
     return r;
   };
-  const files = () => Object.fromEntries([['aha/ledger-key.json', keys.publicKey as unknown], ...records.map((r) => [`aha/ledger/${String(r.seq).padStart(6, '0')}.json`, r] as [string, unknown])]);
+  const files = async (): Promise<Record<string, unknown>> => !records.length ? {} : Object.fromEntries([['aha/ledger-key.json', keys.publicKey as unknown], ['aha/ledger-head.json', await signHead(records.at(-1)!, keys.privateKey)], ...records.map((r) => [`aha/ledger/${String(r.seq).padStart(6, '0')}.json`, r] as [string, unknown])]);
   return { keys, records, add, files };
 }

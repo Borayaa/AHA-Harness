@@ -51,8 +51,8 @@ const check: Command = async ({ repo }) => {
   const ok = !r.problems.length;
   return {
     code: ok ? EXIT.ok : EXIT.failed,
-    json: { ok, components: r.records.length, ledger_records: r.ledger.length, ledger_key: r.key, problems: r.problems },
-    text: `${r.problems.map((p) => `FAIL ${p.component ?? 'ledger'}: ${p.message} [${p.code}]\n`).join('')}${ok ? 'OK' : 'FAIL'}: ${r.records.length} components, ${r.ledger.length} ledger records, ${r.problems.length} problems.${r.key ? ` Ledger key: ${r.key}.` : ''}`,
+    json: { ok, project: repo.config().project ?? null, root: repo.root, components: r.records.length, ledger_records: r.ledger.length, ledger_key: r.key, problems: r.problems },
+    text: `${r.problems.map((p) => `FAIL ${p.component ?? 'ledger'}: ${p.message} [${p.code}]\n`).join('')}${ok ? 'OK' : 'FAIL'}: ${r.records.length} components, ${r.ledger.length} ledger records, ${r.problems.length} problems. Project: ${repo.config().project ?? '-'}. Folder: ${repo.root}.${r.key ? ` Ledger key: ${r.key}.` : ''}`,
   };
 };
 
@@ -68,11 +68,12 @@ const component: Command = async (c) => {
     // Nobody can start with a class that only a person can give: the record starts low, and the ledger lifts it.
     if (cls === 'human_written' || cls === 'human_reviewed') throw new UserError(`Only a person gives the class ${cls}. Make the component without --class. Then a person reads it.`);
     const files = list(c, 'file').map((f) => repo.toRoot(c.io.cwd, f)).sort();
-    const hash = await repo.hash(files);
+    const card = { name: need(text(c, 'name'), '--name'), purpose: need(text(c, 'purpose'), '--purpose'), interface: need(text(c, 'interface'), '--interface'), domains: list(c, 'domain') };
+    const hash = await repo.hash(card, files);
     if (!hash) throw new UserError('Give one --file or more. Each must be a normal file in this repository.');
     const record: ComponentRecord = {
-      id: cid, name: need(text(c, 'name'), '--name'), purpose: need(text(c, 'purpose'), '--purpose'), interface: need(text(c, 'interface'), '--interface'),
-      class: cls, score: scoreOf(cls, 0), hash, owner: null, domains: list(c, 'domain'), files, grade: { status: 'ungraded' },
+      id: cid, name: card.name, purpose: card.purpose, interface: card.interface,
+      class: cls, score: scoreOf(cls, 0), hash, owner: null, domains: card.domains, files, grade: { status: 'ungraded' },
     };
     const problems = checkForm(record);
     if (problems.length) return { code: EXIT.failed, json: { ok: false, problems }, text: problems.map((p) => p.message).join('\n') };
@@ -87,16 +88,18 @@ const component: Command = async (c) => {
   }
   if (sub === 'hash') {
     const r = repo.component(need(id, 'The ID'));
-    const hash = await repo.hash(r.files);
+    const hash = await repo.hash(r, r.files);
     if (!hash) return { code: EXIT.failed, json: { ok: false, error: 'file_missing' }, text: 'A file of the component does not exist, or it is not a normal file.' };
     if (c.opt.write && hash !== r.hash) repo.write(`components/${r.id}/component.json`, { ...r, hash });
     return { code: EXIT.ok, json: { id: r.id, hash, recorded: r.hash, changed: hash !== r.hash, written: !!c.opt.write && hash !== r.hash }, text: `${hash}${hash === r.hash ? '' : c.opt.write ? ' (written)' : ' (the record has an old hash; add --write)'}` };
   }
   if (sub === 'find') {
-    const good = repo.components().records.filter((r) => !checkForm(r).length) as ComponentRecord[];
+    const all = await repo.check(repo.config().project);
+    const good = all.records.filter((r) => !checkForm(r).length) as ComponentRecord[];
+    const failed = new Set(all.problems.map((p) => p.component));
     const file = list(c, 'file')[0];
     const found = findComponents(good, { text: id, file: file === undefined ? undefined : repo.toRoot(c.io.cwd, file), domain: list(c, 'domain')[0] });
-    return { code: found.length ? EXIT.ok : EXIT.failed, json: { components: found }, text: found.length ? `${found.map(line).join('\n')}\nTo ask an owner: send a hub message to "person:<owner>" (POST /v1/messages).` : 'No component agrees.' };
+    return { code: found.length ? EXIT.ok : EXIT.failed, json: { components: found.map((r) => ({ ...r, valid: !failed.has(r.id) })) }, text: found.length ? `${found.map((r) => (failed.has(r.id) ? `NOT VALID (run "aha check")\t${line(r)}` : line(r))).join('\n')}\nTo ask an owner: send a hub message to "person:<owner>" (POST /v1/messages).` : 'No component agrees.' };
   }
   throw new UserError('Use: aha component new|show|hash|find.');
 };

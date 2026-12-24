@@ -1,6 +1,6 @@
 // The registry record of a component, its score band and its check (R1, R2, R5, R7, R22, R31). A pure module: the
 // Worker and `aha` run the same check.
-import { HASH_RE, isObj, safePath } from './canon.ts';
+import { asText, HASH_RE, isObj, safePath } from './canon.ts';
 import { evidenceFor, type LedgerRecord } from './ledger.ts';
 
 export const CLASSES = ['human_written', 'human_reviewed', 'open_source', 'ai_generated'] as const;
@@ -17,7 +17,7 @@ export interface ComponentRecord {
   interface: string;
   class: SourceClass;
   score: number;
-  /** contentHash() of `files`. */
+  /** contentHash() of the card (name, purpose, interface, domains) and the `files`. */
   hash: string;
   /** The person who wrote or reviewed it (R22). null only when no person answers for it yet. */
   owner: string | null;
@@ -56,18 +56,21 @@ export function checkForm(value: unknown): Problem[] {
   if (!isObj(value)) return [{ component: id, code: 'bad_field', message: 'The record is not a JSON object.' }];
   for (const f of ['id', 'name', 'purpose', 'interface', 'class', 'score', 'hash', 'owner', 'domains', 'files', 'grade']) if (!(f in value)) bad('missing_field', `The field "${f}" is absent.`);
   if (out.length) return out;
-  if (!ID_RE.test(String(value.id))) bad('bad_field', 'id = a-z 0-9 -, 60 characters at most.');
+  if (!ID_RE.test(asText(value.id))) bad('bad_field', 'id = a-z 0-9 -, 60 characters at most.');
   for (const [f, max] of TEXTS) {
     const v = value[f];
     if (typeof v !== 'string' || !v.trim() || v.length > max) bad('bad_field', `"${f}" must be a text of 1 to ${max} characters.`);
   }
-  if (!HASH_RE.test(String(value.hash))) bad('bad_field', '"hash" must be sha256:<64 hex characters>.');
+  // A new line in the name could look like a second row in a list.
+  // eslint-disable-next-line no-control-regex -- control characters are refused on purpose
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(asText(value.name))) bad('bad_field', '"name" must be one line.');
+  if (!HASH_RE.test(asText(value.hash))) bad('bad_field', '"hash" must be sha256:<64 hex characters>.');
   if (value.owner !== null && !(typeof value.owner === 'string' && PERSON_RE.test(value.owner))) bad('bad_field', '"owner" must be a person ID, or null.');
   if (!Array.isArray(value.domains) || value.domains.length > 20 || !value.domains.every((d) => typeof d === 'string' && ID_RE.test(d))) bad('bad_field', '"domains" must be a list of words (a-z 0-9 -).');
   const files = value.files;
   if (!Array.isArray(files) || !files.length || files.length > 200 || !files.every(safePath) || new Set(files).size !== files.length) bad('bad_field', '"files" must be a list of 1 to 200 different paths inside the repository.');
   const g = value.grade;
-  if (!isObj(g) || !['graded', 'ungraded'].includes(String(g.status))) bad('bad_field', '"grade.status" must be graded or ungraded.');
+  if (!isObj(g) || !['graded', 'ungraded'].includes(asText(g.status))) bad('bad_field', '"grade.status" must be graded or ungraded.');
   else {
     if (g.quality !== undefined && !(typeof g.quality === 'number' && g.quality >= 0 && g.quality <= 1)) bad('bad_field', '"grade.quality" must be 0 to 1.');
     if (g.status === 'graded' && !(typeof g.quality === 'number' && typeof g.model === 'string' && g.model && typeof g.rubric === 'string' && g.rubric)) bad('bad_field', 'A graded record needs quality, model and rubric (R3).');
@@ -77,8 +80,10 @@ export function checkForm(value: unknown): Problem[] {
   else {
     const cls = value.class as SourceClass;
     const [lo, hi] = BANDS[cls];
-    if (typeof value.score !== 'number' || !Number.isInteger(value.score) || value.score < lo || value.score > hi) bad('score_band', `The score ${String(value.score)} is outside the band of ${cls}: ${lo} to ${hi}.`);
+    if (typeof value.score !== 'number' || !Number.isInteger(value.score) || value.score < lo || value.score > hi) bad('score_band', `The score is outside the band of ${cls}: ${lo} to ${hi}.`);
     else if (!out.length && isObj(g) && typeof g.quality === 'number' && value.score !== scoreOf(cls, g.quality)) bad('score_band', `The score ${value.score} does not agree with the quality ${g.quality}. It must be ${scoreOf(cls, g.quality)}.`);
+    else if (!out.length && isObj(g) && g.quality === undefined && value.score !== lo) bad('score_band', `A component without a grade has the lowest score of its class: ${lo}.`);
+    if (!isAccountable(cls) && value.owner !== null) bad('owner_unproven', `No person answers for a ${cls} component yet. Its owner must be null.`);
     if (isAccountable(cls) && value.owner === null) bad('owner_missing', `A ${cls} component needs an owner (R22).`);
   }
   return out;
@@ -118,14 +123,15 @@ export function checkRegistry(records: unknown[], ledger: LedgerRecord[], actual
   const ids = new Set<string>();
   const files = new Map<string, string>();
   for (const v of records) {
-    const id = isObj(v) ? String(v.id) : '?';
+    const id = isObj(v) ? asText(v.id) : '?';
     out.push(...checkComponent(v, ledger, actual ? (actual.get(id) ?? null) : undefined));
     if (ids.has(id)) out.push({ component: id, code: 'id_twice', message: 'Two records have this ID.' });
     ids.add(id);
     if (isObj(v) && Array.isArray(v.files)) for (const f of v.files) {
-      const by = files.get(String(f));
-      if (by !== undefined && by !== id) out.push({ component: id, code: 'file_shared', message: `The file ${String(f)} is also in the component ${by}.` });
-      files.set(String(f), id);
+      const path = asText(f);
+      const by = files.get(path);
+      if (by !== undefined && by !== id) out.push({ component: id, code: 'file_shared', message: `The file ${path} is also in the component ${by}.` });
+      files.set(path, id);
     }
   }
   return out;

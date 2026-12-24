@@ -38,7 +38,7 @@ The tools for this work are in three places. The agent hub (agent.blacksnake.my.
 | R3 | When a component is graded, a grader model (Fable 5.2, Astra or Neon) shall set the score inside the band. The registry shall record the model and the rubric version. | Test with a fake grader: quality 0 gives the band minimum, quality 1 gives the band maximum. | owner notes, A2 |
 | R4 | If no grader model answers, the system shall keep the last score and mark the component `ungraded`. It shall not invent a score. (proposed) | Test: the fake grader fails. The score stays, and the mark is set. | |
 | R5 | An agent shall not use an `ai_generated` component in a system. After a person reviews it, the registry shall store it as `human_reviewed` for future use. | Plan check: a plan that names an `ai_generated` component fails. After a review record, the same plan passes. | owner notes |
-| R6 | Only a person shall record a review. The record has the reviewer, the date and the content hash. | Test: a review record from an agent session is refused. | Q160 |
+| R6 | Only a person shall record a review. The record has the reviewer, the date and the content hash. The hash covers the files and the text that a component says about itself. | Test: a review record from an agent session is refused. | Q160 |
 | R7 | If the content of a reviewed component changes, the system shall void the review until a person reviews the new content. (proposed) | Check command: change one byte of a reviewed fixture. The command reports a void review. | |
 | R8 | When an agent proposes an open-source component, the system shall record its quality evidence, GitHub stars, popularity, last update, licence and exact version. If a value is below its threshold, the system shall refuse the component. | Test: one fixture passes. One fixture fails for each threshold. | A3 |
 
@@ -147,6 +147,8 @@ Not blocking:
 - A package with a good name can be malicious. R8 pins the version, and Security adds a hash and an advisory check.
 - An agent can write code to please the grader. The class comes from evidence (the ledger, the repository data), not from the grader.
 - An agent on the laptop can change the `aha` program and catch a password that the person types into it. The app in the browser is the safer way. (proposed)
+- An agent can put back an old ledger with its old signed end. Then a later refusal is not visible offline. The server uses its own ledger, and `aha ledger pull` repairs git. (proposed)
+- The grade of a component in git is not signed. A person sees the grade in the plan view and can doubt it. (proposed)
 - An agent can replace the ledger key and the ledger files in git together. `aha check` prints the fingerprint of the key. The app shows the same fingerprint. Compare them when the key file changes. (proposed)
 - A fault in the app that runs agent text as code would let an agent approve its own plan. R28 has its own tests, a strict content policy and Trusted Types. (proposed)
 - The Plane port is not started ([plane.md](plane.md) spike 1 only). R19 waits for it; the hub alone does the work until then.

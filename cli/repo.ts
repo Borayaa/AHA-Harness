@@ -2,11 +2,12 @@
 //   components/<id>/component.json   one record for each component (A4)
 //   aha/ledger/<seq>.json            the signed records, written by "aha ledger pull"
 //   aha/ledger-key.json              the public key of the server
+//   aha/ledger-head.json             the signed end of the ledger
 //   aha.json                         {"project": "<hub project>"}
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { contentHash, isObj, safePath } from '../src/aha/canon.ts';
-import { checkRegistry, ID_RE, type ComponentRecord, type Problem } from '../src/aha/component.ts';
+import { asText, contentHash, isObj, safePath, type Card } from '../src/aha/canon.ts';
+import { checkForm, checkRegistry, ID_RE, type ComponentRecord, type Problem } from '../src/aha/component.ts';
 import { fingerprint, verifyLedger, type LedgerProblem, type LedgerRecord, type PublicKey } from '../src/aha/ledger.ts';
 
 export class UserError extends Error {}
@@ -74,7 +75,7 @@ export class Repo {
 
   private list(dir: string): string[] {
     const full = join(this.root, dir);
-    return existsSync(full) ? readdirSync(full).sort() : [];
+    return existsSync(full) && lstatSync(full).isDirectory() ? readdirSync(full).sort() : [];
   }
 
   /** Every record, as it is in git (not checked yet). The folder name must be the ID. */
@@ -82,7 +83,12 @@ export class Repo {
     const records: unknown[] = [];
     const problems: Problem[] = [];
     for (const dir of this.list('components')) {
-      if (!lstatSync(join(this.root, 'components', dir)).isDirectory()) continue;
+      const entry = lstatSync(join(this.root, 'components', dir));
+      if (entry.isFile()) continue;
+      if (!entry.isDirectory()) {
+        problems.push({ component: dir, code: 'link', message: 'The folder is a link. Links are not read.' });
+        continue;
+      }
       let v: unknown;
       try {
         v = this.json(`components/${dir}/component.json`);
@@ -102,11 +108,12 @@ export class Repo {
   component(id: string): ComponentRecord {
     const v = ID_RE.test(id) ? this.json(`components/${id}/component.json`) : undefined;
     if (v === undefined) throw new UserError(`There is no component "${id}". Run "aha component find" to see all.`);
-    return v as ComponentRecord;
+    if (!isObj(v) || v.id !== id || checkForm(v).some((p) => p.code === 'missing_field' || p.code === 'bad_field')) throw new UserError(`The record of "${id}" has a bad form. Run "aha check".`);
+    return v as unknown as ComponentRecord;
   }
 
-  /** The content hash of files now; null when one is absent. */
-  async hash(files: unknown): Promise<string | null> {
+  /** The content hash of a record with its files as they are now; null when one is absent. */
+  async hash(card: Card, files: unknown): Promise<string | null> {
     if (!Array.isArray(files) || !files.length) return null;
     const out: { path: string; content: Uint8Array }[] = [];
     for (const path of files as string[]) {
@@ -114,7 +121,7 @@ export class Repo {
       if (!content) return null;
       out.push({ path, content });
     }
-    return contentHash(out);
+    return contentHash(card, out);
   }
 
   key(): PublicKey | undefined {
@@ -122,8 +129,15 @@ export class Repo {
   }
 
   async ledger(project?: string): Promise<{ good: LedgerRecord[]; problems: LedgerProblem[] }> {
-    const records = this.list('aha/ledger').filter((f) => f.endsWith('.json')).map((f) => this.json(`aha/ledger/${f}`));
-    return verifyLedger(records, this.key(), project);
+    const read = (path: string): unknown => {
+      try {
+        return this.json(path);
+      } catch {
+        return null; // bad JSON = a record with a bad form
+      }
+    };
+    const records = this.list('aha/ledger').filter((f) => f.endsWith('.json')).map((f) => read(`aha/ledger/${f}`));
+    return verifyLedger(records, read('aha/ledger-key.json'), project, read('aha/ledger-head.json'));
   }
 
   /** The check of the full registry against the files and the ledger, offline. */
@@ -131,12 +145,12 @@ export class Repo {
     const { records, problems } = this.components();
     const ledger = await this.ledger(project);
     const actual = new Map<string, string | null>();
-    for (const r of records) if (isObj(r)) actual.set(String(r.id), await this.hash(r.files));
-    const key = this.key();
+    for (const r of records) if (isObj(r) && !checkForm(r).some((p) => p.code !== 'score_band' && !p.code.startsWith('owner'))) actual.set(asText(r.id), await this.hash(r as unknown as Card, r.files));
+    const key = ledger.good.length ? this.key() : undefined;
     return {
       records,
       ledger: ledger.good,
-      key: key && ledger.good.length ? await fingerprint(key) : null,
+      key: key ? await fingerprint(key) : null,
       problems: [...ledger.problems.map((p) => ({ component: null, code: p.code, message: p.message })), ...problems, ...checkRegistry(records, ledger.good, actual)],
     };
   }
