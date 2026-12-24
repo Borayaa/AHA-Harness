@@ -1,6 +1,6 @@
 # Spec: AHA harness (Accountable Human Agent)
 
-Status: draft (future work, not started)    Last updated: 2026-12-18    Hub: #1100
+Status: slice 1 is deployed (2026-12-24, the parity check of R18 passed); slices 2 to 7 are not started    Last updated: 2026-12-24    Hub: #1100
 
 Source: the owner notes of 2026-12-13 (spec `accountable-code-workflow.md` of 2026-12-16 in the owner's spec folder, R1 to R17 below come from it), and the owner draft of 2026-12-18 in chat: the harness combines HumanLayer, the Plane port to Cloudflare ([plane.md](plane.md)) and a new flow. The owner also said on 2026-12-18 that the code of agent.blacksnake.my.id moves into the folder `05.Code/AHA_harness`. AHA means Accountable, Human, Agent. A row with (proposed) is not in these sources. Approve it or delete it.
 

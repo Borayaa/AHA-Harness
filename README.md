@@ -10,5 +10,5 @@ This repository was split from `web/agent/` of the EnglishBright repository on 2
 
 - Install: `npm install` (first time; commit the lock file).
 - Check: `npm run typecheck && npm test`.
-- Deploy (dev only, the owner's Cloudflare account): `npm run deploy:dev`. Do not deploy until the parity check of `docs/aha-harness-spec.md` R18 passes.
+- Deploy (dev only, the owner's Cloudflare account): `npm run deploy:dev`. Deploy only when the owner says so. The parity check of `docs/aha-harness-spec.md` R18 passed on 2026-12-24.
 - Rules for agents: `AGENTS.md`.
