@@ -8,6 +8,12 @@ export interface Io {
   env: Record<string, string | undefined>;
   out(s: string): void;
   err(s: string): void;
+  fetch(url: string, init: RequestInit): Promise<Response>;
+  now(): number;
+  /** Reads a password from a real terminal without an echo. null = there is no terminal. */
+  askPassword: ((prompt: string) => Promise<string>) | null;
+  /** Asks the person on the same terminal. */
+  confirm(prompt: string): Promise<boolean>;
 }
 
 /** The answer of a command: the exit code, the value for --json, and the text for a person. */
