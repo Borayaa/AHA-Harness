@@ -19,7 +19,7 @@ export const LIMIT = { bundle: 1_500_000, comment: 4000, message: 20_000, wait: 
 
 export const AHA_SCHEMA = `
 CREATE TABLE IF NOT EXISTS aha_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS aha_components (project TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, broken TEXT, at INTEGER NOT NULL, PRIMARY KEY (project, id));
+CREATE TABLE IF NOT EXISTS aha_components (project TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, actual TEXT, at INTEGER NOT NULL, PRIMARY KEY (project, id));
 CREATE TABLE IF NOT EXISTS aha_notices (project TEXT NOT NULL, component TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (project, component, hash));
 CREATE TABLE IF NOT EXISTS aha_plans (project TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, hash TEXT NOT NULL, title TEXT NOT NULL, bundle TEXT NOT NULL, parts TEXT NOT NULL, note TEXT, state TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, person TEXT, decided_at INTEGER, message TEXT, PRIMARY KEY (project, id, version));
 CREATE INDEX IF NOT EXISTS aha_plans_state ON aha_plans(state, at);
@@ -224,8 +224,11 @@ export class Aha {
   // ── The registry ─────────────────────────────────────────────────────────────────────────────────
 
   private registry(project: string): { records: ComponentRecord[]; broken: Set<string> } {
-    const rows = this.db.all('SELECT id, record, broken FROM aha_components WHERE project = ? ORDER BY id', project);
-    return { records: rows.map((r) => parse<ComponentRecord>(r.record)), broken: new Set(rows.filter((r) => r.broken).map((r) => String(r.id))) };
+    const rows = this.db.all('SELECT id, record, actual FROM aha_components WHERE project = ? ORDER BY id', project);
+    const records = rows.map((r) => parse<ComponentRecord>(r.record));
+    // Checked at each use, because a decision after the last snapshot can end a review or give one.
+    const problems = checkRegistry(records, this.records(project), new Map(rows.map((r) => [String(r.id), r.actual === null ? null : String(r.actual)])));
+    return { records, broken: new Set(problems.map((p) => p.component)) };
   }
 
   /**
@@ -253,8 +256,7 @@ export class Aha {
     this.write(() => {
       this.db.all('DELETE FROM aha_components WHERE project = ?', project);
       for (const r of records) {
-        const mine = problems.filter((p) => p.component === r.id);
-        this.db.all('INSERT INTO aha_components (project, id, record, broken, at) VALUES (?, ?, ?, ?, ?)', project, r.id, JSON.stringify(r), mine.length ? JSON.stringify(mine) : null, this.now());
+        this.db.all('INSERT INTO aha_components (project, id, record, actual, at) VALUES (?, ?, ?, ?, ?)', project, r.id, JSON.stringify(r), actual.get(r.id) ?? null, this.now());
         const hash = actual.get(r.id) ?? r.hash; // what the files are, not what the record says
         const e = (['review', 'authorship'] as const).map((t) => evidenceFor(ledger, r.id, hash, t));
         const old = e.find((x) => x.state === 'void');

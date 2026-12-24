@@ -172,6 +172,12 @@ describe('the approval gate', () => {
     await put(reviewed);
     expect(await found()).toMatchObject({ valid: true, message_to: 'person:owner' });
     expect((await s.agent('GET', '/v1/aha/inbox')).j.messages).toEqual([]);
+    // A later refusal ends the review at once, without a new snapshot.
+    const refusal = { v: 1, seq: 2, project: 'demo', type: 'review_refused', person: 'owner', at: 'x', subject: { kind: 'review', id: 'r2', version: 1, hash: await hashOf(1), components: [{ id: 'x', hash: r.hash }] }, prev: null };
+    s.db('_aha').prepare('INSERT INTO aha_ledger (project, seq, record) VALUES (?, 2, ?)').run('demo', JSON.stringify(refusal));
+    expect((await found()).valid).toBe(false);
+    s.db('_aha').prepare('DELETE FROM aha_ledger WHERE seq = 2').run();
+    expect((await found()).valid).toBe(true);
     // Other text, other file names or no proof under the reviewed hash are not valid.
     for (const lie of [{ ...reviewed, purpose: 'Takes payments.' }, { ...reviewed, files: ['aha.json'] }]) {
       await put(lie);
@@ -179,7 +185,6 @@ describe('the approval gate', () => {
     }
     await s.agent('PUT', '/p/demo/v1/aha/registry', { components: [{ record: reviewed, files: null }] });
     expect((await found()).valid).toBe(false);
-    s.db('main'); // (the messages are in the space of the project)
     const old = (await s.agent('GET', '/v1/aha/inbox')).j.messages.length;
     expect(old).toBe(2);
     s.write('src/x.ts', 'changed');
