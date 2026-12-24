@@ -75,6 +75,7 @@ export async function submitReview(host: Aha, req: AhaRequest) {
     if (!record) return refuse(422, 'unknown_component', `The component "${String(o.component).slice(0, 60)}" is not in the registry.`);
     if (checkForm(record).some((p) => p.code === 'bad_field')) refuse(422, 'bad_registry', `The record of "${record.id}" has a bad form.`);
     if (data.components.some((c) => c.id === record.id)) refuse(422, 'invalid', `"${record.id}" is two times in the review.`);
+    if (!record.files.length) refuse(422, 'no_files', `"${record.id}" has no files in this repository. A person cannot read it here.`);
     const contents = obj(o.contents);
     const names = Object.keys(contents).sort();
     if (canonical(names) !== canonical([...record.files].sort())) refuse(422, 'wrong_files', `The review must have each file of "${record.id}", and no other file.`);

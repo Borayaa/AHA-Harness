@@ -5,13 +5,18 @@ import { parseArgs } from 'node:util';
 import { CLASSES, checkForm, findComponents, ID_RE, scoreOf, type ComponentRecord, type SourceClass } from '../src/aha/component.ts';
 import { visible } from '../app/text.js';
 import { FLOW } from './flow.ts';
+import { collect } from './evidence.ts';
+import { checkSource } from '../src/aha/source.ts';
 import { Repo, UserError } from './repo.ts';
 import { EXIT, list, need, text, type Command, type Io, type Result } from './types.ts';
 
 export const HELP = `aha — the accountable flow
 
   aha check                         check the registry and the ledger (offline)
-  aha component new <id> --name … --purpose … --interface … --file <path> [--file …] [--domain <word> …] [--class open_source]
+  aha component new <id> --name … --purpose … --interface … --file <path> [--file …] [--domain <word> …]
+  aha component new <id> --class open_source --repo <owner/name> [--npm <package>] --version <exact> --quality "<what you saw>" …
+                                    collects stars, licence, release, downloads and advisories, and refuses a weak one (R8)
+                                    --source <file> gives the evidence from a JSON file
   aha component show <id>
   aha component hash <id> [--write]  the content hash of the files now
   aha component find [<text>] [--file <path>] [--domain <word>]   who owns what
@@ -45,6 +50,7 @@ const OPTIONS = {
   name: { type: 'string' }, purpose: { type: 'string' }, interface: { type: 'string' }, class: { type: 'string' },
   spec: { type: 'string' }, title: { type: 'string' }, note: { type: 'string' }, wait: { type: 'boolean' }, timeout: { type: 'string' }, version: { type: 'string' }, tests: { type: 'string' }, authorship: { type: 'boolean' }, id: { type: 'string' }, kind: { type: 'string' }, resolve: { type: 'boolean' },
   project: { type: 'string' }, url: { type: 'string' }, agent: { type: 'string' }, 'accept-key': { type: 'string' }, replace: { type: 'boolean' },
+  repo: { type: 'string' }, npm: { type: 'string' }, quality: { type: 'string' }, source: { type: 'string' },
   file: { type: 'string', multiple: true }, domain: { type: 'string', multiple: true },
 } as const;
 
@@ -74,13 +80,18 @@ const component: Command = async (c) => {
     const files = list(c, 'file').map((f) => repo.toRoot(c.io.cwd, f)).sort();
     const card = { name: need(text(c, 'name'), '--name'), purpose: need(text(c, 'purpose'), '--purpose'), interface: need(text(c, 'interface'), '--interface'), domains: list(c, 'domain') };
     const hash = await repo.hash(card, files);
-    if (!hash) throw new UserError('Give one --file or more. Each must be a normal file in this repository.');
+    if (!hash || (!files.length && cls !== 'open_source')) throw new UserError('Give one --file or more. Each must be a normal file in this repository.');
     const record: ComponentRecord = {
       id: cid, name: card.name, purpose: card.purpose, interface: card.interface,
       class: cls, score: scoreOf(cls, 0), hash, owner: null, domains: card.domains, files, grade: { status: 'ungraded' },
     };
-    const problems = checkForm(record);
-    if (problems.length) return { code: EXIT.failed, json: { ok: false, problems }, text: problems.map((p) => p.message).join('\n') };
+    if (cls === 'open_source') {
+      const file = text(c, 'source');
+      record.source = file ? (repo.json(repo.toRoot(c.io.cwd, file)) as Record<string, unknown>) : { ...(await collect(c.io.fetch, c.io.now(), { repo: need(text(c, 'repo'), '--repo'), npm: text(c, 'npm') ?? null, version: need(text(c, 'version'), '--version'), quality: need(text(c, 'quality'), '--quality') })) };
+    }
+    // R8: a component below a threshold does not enter the registry.
+    const problems = [...checkForm(record), ...(cls === 'open_source' ? checkSource(record.source, c.io.now()) : [])];
+    if (problems.length) return { code: EXIT.failed, json: { ok: false, problems, ...(record.source ? { source: record.source } : {}) }, text: problems.map((p) => p.message).join('\n') };
     repo.write(`components/${cid}/component.json`, record);
     return { code: EXIT.ok, json: record, text: `Made components/${cid}/component.json (${cls}, score ${record.score}).` };
   }

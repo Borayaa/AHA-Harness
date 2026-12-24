@@ -114,7 +114,7 @@ export class Repo {
 
   /** The content hash of a record with its files as they are now; null when one is absent. */
   async hash(card: Card, files: unknown): Promise<string | null> {
-    if (!Array.isArray(files) || !files.length) return null;
+    if (!Array.isArray(files)) return null;
     const out: { path: string; content: Uint8Array }[] = [];
     for (const path of files as string[]) {
       const content = this.bytes(path);

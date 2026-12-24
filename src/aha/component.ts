@@ -2,6 +2,7 @@
 // Worker and `aha` run the same check.
 import { asText, HASH_RE, isObj, safePath } from './canon.ts';
 import { evidenceFor, type LedgerRecord } from './ledger.ts';
+import { checkSource } from './source.ts';
 
 export const CLASSES = ['human_written', 'human_reviewed', 'open_source', 'ai_generated'] as const;
 export type SourceClass = (typeof CLASSES)[number];
@@ -72,7 +73,9 @@ export function checkForm(value: unknown): Problem[] {
   if (value.owner !== null && !(typeof value.owner === 'string' && PERSON_RE.test(value.owner))) bad('bad_field', '"owner" must be a person ID, or null.');
   if (!Array.isArray(value.domains) || value.domains.length > 20 || !value.domains.every((d) => typeof d === 'string' && ID_RE.test(d))) bad('bad_field', '"domains" must be a list of words (a-z 0-9 -).');
   const files = value.files;
-  if (!Array.isArray(files) || !files.length || files.length > 200 || !files.every(safePath) || new Set(files).size !== files.length) bad('bad_field', '"files" must be a list of 1 to 200 different paths inside the repository.');
+  // A package has no files here: its version and its integrity value pin it (source).
+  const least = value.class === 'open_source' ? 0 : 1;
+  if (!Array.isArray(files) || files.length < least || files.length > 200 || !files.every(safePath) || new Set(files).size !== files.length) bad('bad_field', '"files" must be a list of 1 to 200 different paths inside the repository.');
   const g = value.grade;
   if (!isObj(g) || !['graded', 'ungraded'].includes(asText(g.status))) bad('bad_field', '"grade.status" must be graded or ungraded.');
   else {
@@ -98,7 +101,7 @@ export function checkForm(value: unknown): Problem[] {
  * Worker). `ledger` = verified records only. An accountable class needs a valid ledger record of the same content,
  * because an agent can write any class in git.
  */
-export function checkComponent(value: unknown, ledger: LedgerRecord[], actual?: string | null): Problem[] {
+export function checkComponent(value: unknown, ledger: LedgerRecord[], actual?: string | null, now = Date.now()): Problem[] {
   const out = checkForm(value);
   if (out.length) return out;
   const r = value as ComponentRecord;
@@ -117,7 +120,10 @@ export function checkComponent(value: unknown, ledger: LedgerRecord[], actual?: 
       if (e.record.person !== r.owner) bad('owner_wrong', `The owner is "${r.owner}", but the ledger names "${e.record.person}" (R22).`);
       if (r.hash !== hash) bad('hash_stale', 'The hash in the record is old. Run "aha component hash".');
     }
-  } else if (r.hash !== hash) bad('hash_stale', 'The hash in the record is old. Run "aha component hash".');
+  } else {
+    if (r.class === 'open_source') for (const p of checkSource(r.source, now)) bad(p.code, p.message);
+    if (r.hash !== hash) bad('hash_stale', 'The hash in the record is old. Run "aha component hash".');
+  }
   return out;
 }
 

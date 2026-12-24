@@ -2,7 +2,7 @@
 //   /app/  ·  /app/plan/<project>/<id>[/<version>]  ·  /app/review/<project>/<id>[/<version>]  ·  /app/registry/<project>
 import { api, attempt, signOut } from './api.js';
 import { restoreDraft, toggle } from './comments.js';
-import { answers, dialog, fill, h, key, when } from './dom.js';
+import { answers, dialog, fill, h, key, origin, when } from './dom.js';
 import { planView } from './plan.js';
 import { reviewView } from './review.js';
 
@@ -42,7 +42,7 @@ async function registry(project) {
   const what = { plan_approved: 'approved the plan', plan_changes: 'asked for changes to the plan', plan_refused: 'refused the plan', review: 'reviewed', review_changes: 'asked for changes to', review_refused: 'refused', authorship: 'confirmed the authorship of' };
   return { place: 'registry', el: h('div', { class: 'one' }, h('h1', null, 'Who answers for what'),
     h('p', { class: 'row' }, session.projects.map((p) => h('a', { href: `/app/registry/${p}`, class: 'chip', 'aria-current': p === project ? 'page' : null }, p))),
-    components.length ? h('ul', { class: 'parts list' }, components.map((c) => h('li', { tabindex: '-1', 'data-nav': 'row', 'data-key': c.id }, h('b', null, c.name), h('span', { class: 'id' }, c.id), answers(c, c.evidence), c.valid ? null : h('span', { class: 'bad' }, 'The record is not valid. An agent must run "aha check".'), h('span', { class: 'text' }, c.purpose), h('span', { class: 'id' }, c.files.join('  '))))) : h('p', { class: 'empty' }, 'The registry of this project is empty. "aha" sends it with each plan and review.'),
+    components.length ? h('ul', { class: 'parts list' }, components.map((c) => h('li', { tabindex: '-1', 'data-nav': 'row', 'data-key': c.id }, h('b', null, c.name), h('span', { class: 'id' }, c.id), answers(c, c.evidence), origin(c.source), c.valid ? null : h('span', { class: 'bad' }, 'The record is not valid. An agent must run "aha check".'), h('span', { class: 'text' }, c.purpose), h('span', { class: 'id' }, c.files.join('  '))))) : h('p', { class: 'empty' }, 'The registry of this project is empty. "aha" sends it with each plan and review.'),
     h('h2', null, 'Ledger'), h('p', { class: 'quiet' }, `Key ${ledger.fingerprint}. "aha check" must print the same key.`),
     ledger.records.length ? h('ol', { class: 'ledger' }, [...ledger.records].reverse().map((r) => h('li', null, h('b', null, `${r.seq} `), `${r.person} ${what[r.type] ?? r.type} ${(r.subject.components ?? [r.subject]).map((x) => x.id).join(', ')} (version ${r.subject.version}) · `, when(r.at)))) : h('p', { class: 'quiet' }, 'No records yet.')) };
 }
