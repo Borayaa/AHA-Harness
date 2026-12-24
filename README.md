@@ -31,3 +31,10 @@ Node 22.24 or later runs it directly. No build is necessary.
 - The person uses `aha inbox`, `aha show`, `aha approve`, `aha changes` and `aha refuse` on a real terminal, or the app at `/app/`.
 - Agents need the env var `AGENT_HUB_TOKEN`. The person needs a password that is only in the Worker secret `AHA_PERSON_PASSWORD`. Never put it in a file or an env var on the laptop.
 - Local server: write `AGENT_HUB_TOKEN=…` and `AHA_PERSON_PASSWORD=…` (test values) in `.dev.vars`, then run `npx wrangler dev`.
+
+### Reviews
+
+- `aha review submit <component> --tests "<command>: <result>" --wait` sends all files of the component. The server makes the difference to the last content that a person read.
+- One review has 400 changed lines at most. Divide larger code into more components.
+- The person records the review in the app: each file marked, no open comment, the tests confirmed.
+- After it, `aha ledger pull` lifts the class to `human_reviewed`. With `--authorship`, the person confirms that they wrote the code (`human_written`).
