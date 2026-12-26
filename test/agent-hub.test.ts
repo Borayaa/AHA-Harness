@@ -5,15 +5,16 @@
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { Hub, SCHEMA, UPGRADES, envFromName, filesOfPatch, mergePatch, normalizePath, scopesOverlap, type Db, type HubResponse } from '../src/hub';
-import { ENDPOINTS, API_INDEX, PROJECT_ENDPOINTS } from '../src/spec';
+import { ENDPOINTS, API_INDEX, PROJECT_ENDPOINTS, GUIDE } from '../src/spec';
 import { DEFAULT_PROJECT, REGISTRY, gate, presentedToken, projectInput, sameSecret, spaceOf } from '../src/gate';
 // @ts-expect-error plain ESM without types (web/agent/scripts)
 import { chunks, flowItems, linearItems, scrub } from '../scripts/seed-lib.mjs';
+// @ts-expect-error plain ESM without types (test/fixtures)
+import { flowsFixture } from './fixtures/flows.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
@@ -581,6 +582,18 @@ describe('two environments (local + cloud)', () => {
     expect((await get('/v1/lines')).lines).toEqual([expect.objectContaining({ name: 'cloud', registered: false, tasks: { integrated: 0, done: 1 } })]);
   });
 
+  it('the guide names the source of the hub, the old copy and the deploy rule', async () => {
+    const { call } = setup();
+    const guide = (await call('GET', '/v1/guide')).text!;
+    const start = guide.indexOf('## The hub itself\n');
+    const end = guide.indexOf('## Everybody\n');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const section = guide.slice(start, end);
+    for (const s of ['https://github.com/Borayaa/AHA-Harness', '`web/agent/` in the EnglishBright repository is the old copy', '`--skip-agent`', 'Deploy the hub only when the owner says so.']) expect(section).toContain(s);
+    expect(section.match(/^## /gm)).toHaveLength(1); // the section is directly before "Everybody"
+  });
+
   it('the guide tells both environments the rules', async () => {
     const { call } = setup();
     const guide = (await call('GET', '/v1/guide')).text!;
@@ -669,7 +682,7 @@ describe('the front door (gate.ts)', () => {
       expect(res.headers.get('www-authenticate')).toMatch(/Bearer/);
     }
     expect((await post('/v1/items', { authorization: 'Bearer nope' })).status).toBe(401);
-    expect((await go('/', { authorization: 'Bearer nope' })).status).toBe(401); // an old token must show, not pass as a guest
+    expect((await go('/', { authorization: 'Bearer nope' })).status).toBe(401); // a wrong token on a read: 401
     expect((await go('/', { authorization: 'Basic !!!' })).status).toBe(401);
     expect((await post('/v1/items', { authorization: `Bearer ${token}` }, { ...env, AGENT_HUB_TOKEN: '' })).status).toBe(401);
     expect((await post('/v1/items', { authorization: `Bearer ${token}` }, { ...env, AGENT_HUB_TOKEN: undefined })).status).toBe(401);
@@ -677,24 +690,27 @@ describe('the front door (gate.ts)', () => {
     expect((await go('/robots.txt')).status).toBe(200);
   });
 
-  it('public read (owner order 2026-12-12): GET and HEAD pass without a token, as a guest with no agent, no env and no long-poll', async () => {
+  it('locked (owner order 2026-12-18): every request needs the password, reads too; the 401 tells an agent what to do', async () => {
     seen.length = 0;
-    const res = await go('/p/englishbright/v1/items?wait=25&limit=3', { 'x-agent': 'stranger', 'x-env': 'cloud', 'x-project': 'englishbright' });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ space: 'main', agent: null, path: '/v1/items' });
-    expect((await go('/v1/guide', {}, env, 'HEAD')).status).toBe(200);
-    expect((await go('/', {}, { ...env, AGENT_HUB_TOKEN: undefined })).status).toBe(200); // no token configured: reads still work
-    expect(seen).toHaveLength(3);
-    const first = seen[0]!;
-    expect(new URL(first.url).search).toBe('?limit=3'); // wait is dropped
-    expect(first.headers.get('x-hub-agent')).toBeNull();
-    expect(first.headers.get('x-hub-env')).toBeNull();
-    expect((await go('/v1', { 'x-agent': 'has space' })).status).toBe(200); // a guest's X-Agent is ignored, not judged
-    expect(res.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+    for (const [path, method] of [['/', 'GET'], ['/v1/guide', 'GET'], ['/v1/guide', 'HEAD'], ['/p/englishbright/v1/items?limit=3', 'GET'], ['/v1/projects', 'GET'], ['/p/aha-harness/v1/kv?prefix=source:&values=1', 'GET']] as const) {
+      const res = await go(path, { 'x-agent': 'stranger' }, env, method);
+      expect(res.status, path).toBe(401);
+      expect(res.headers.get('www-authenticate'), path).toMatch(/Basic realm="agent-hub"/); // a browser gets the login prompt
+      expect(res.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+      if (method === 'GET') expect(((await res.json()) as { message: string }).message).toMatch(/Bearer <password>.*GET \/v1\/guide/);
+    }
+    expect((await go('/', {}, { ...env, AGENT_HUB_TOKEN: undefined })).status).toBe(401); // no token configured: nothing works
+    expect(seen).toHaveLength(0); // nothing reached a space
     const withToken = await go('/v1/items?wait=5', { authorization: `Bearer ${token}`, 'x-agent': 'a1' });
     expect(await withToken.json()).toEqual({ space: 'main', agent: 'a1', path: '/v1/items' });
-    expect(new URL(seen.at(-1)!.url).search).toBe('?wait=5'); // an agent with the token keeps its long-poll
+    expect(new URL(seen.at(-1)!.url).search).toBe('?wait=5'); // an agent with the password keeps its long-poll
+    const basic = await go('/v1/guide', { authorization: `Basic ${btoa(`anyone:${token}`)}` });
+    expect(basic.status).toBe(200); // a person in a browser: any user name + the password
     seen.length = 0;
+    // the index and the guide say the same
+    expect(API_INDEX.auth).toMatch(/Every request, reads too/);
+    expect(GUIDE).toContain('The hub is locked: send `Authorization: Bearer <password>` on every request, reads too.');
+    expect(GUIDE).not.toMatch(/Reads are public/);
   });
 
   it('Bearer or Basic reach the space; the agent and space headers come from the gate only', async () => {
@@ -794,10 +810,9 @@ describe('seed builders', () => {
     expect(n).toBe(6);
   });
 
-  it('the committed Flow improvement tab gives every improvement and bug once, todo, with a context', () => {
-    const ctx = { window: {} as any };
-    runInNewContext(readFileSync(join(root, 'web/briefing/public/data.js'), 'utf8'), ctx);
-    const { items } = flowItems(ctx.window.BRIEFING.flows);
+  it('a generated Flow improvement tab (test/fixtures/flows.mjs) gives every improvement and bug once, todo, with a context', () => {
+    const { flows, ranks: rankedList } = flowsFixture(); // invented data: the real tab is in the private EnglishBright repository
+    const { items } = flowItems(flows, rankedList);
     const imp = items.filter((i: any) => i.kind === 'improvement');
     expect(imp.length).toBeGreaterThanOrEqual(300);
     expect(items.filter((i: any) => i.kind === 'bug').length).toBeGreaterThanOrEqual(80);

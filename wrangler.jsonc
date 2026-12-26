@@ -1,13 +1,13 @@
 {
   // The agent hub: a work tracker for AI agents (items, claims with leases, locks, messages, events).
-  // LOCAL + DEV ONLY — no production env on purpose (the deploy guards refuse one).
-  // Reads (GET / HEAD) are public (owner order, 2026-12-12). Every write needs the secret AGENT_HUB_TOKEN
+  // LOCAL + DEV ONLY — no production env on purpose (test/agent-hub.test.ts refuses one).
+  // Locked (owner order, 2026-12-18): every request, reads too, needs the secret AGENT_HUB_TOKEN
   // (Bearer, or Basic with the token as password).
-  // tools/side-deploy.sh agent sets it once when missing (from AGENT_HUB_TOKEN, else BRIEFING_PASSWORD),
-  // never replaces it. Locally: web/agent/.dev.vars with AGENT_HUB_TOKEN=<anything> (git-ignored).
-  // Deploy (from web/agent/): npx wrangler deploy -c wrangler.jsonc --env dev
+  // A deploy from this repository does not set or replace it. Locally: .dev.vars in the root of this
+  // repository with AGENT_HUB_TOKEN=<anything> (git-ignored).
+  // Deploy (from the root of this repository, only when the owner says so): npm run deploy:dev
   // State: one SQLite Durable Object per space (src/do.ts); nothing else to create.
-  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "englishbright-agent",
   "main": "src/index.ts",
   "compatibility_date": "2025-10-08",
